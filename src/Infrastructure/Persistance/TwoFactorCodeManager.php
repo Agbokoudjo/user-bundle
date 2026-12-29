@@ -20,6 +20,7 @@ use Psr\Log\LoggerInterface;
 use Symfony\Component\DependencyInjection\ParameterBag\ParameterBagInterface;
 use Wlindabla\ShareServiceBundle\Security\Generator\MfaCodeGeneratorInterface;
 use Wlindabla\ShareServiceBundle\Security\Hash\TokenHasherInterface;
+use Wlindabla\UserBundle\Domain\TwoFactorAuth\Application\Manager\TwoFactorBackupCodeManagerInterface;
 use Wlindabla\UserBundle\Domain\TwoFactorAuth\Application\Manager\TwoFactorCodeManagerInterface;
 use Wlindabla\UserBundle\Domain\TwoFactorAuth\Enum\TwoFactorCodeStatus;
 use Wlindabla\UserBundle\Domain\TwoFactorAuth\Exception\InvalidTwoFactorCodeException;
@@ -27,7 +28,7 @@ use Wlindabla\UserBundle\Domain\TwoFactorAuth\Exception\TwoFactorCodeLockedExcep
 use Wlindabla\UserBundle\Domain\TwoFactorAuth\Exception\TwoFactorSendThrottledException;
 use Wlindabla\UserBundle\Domain\TwoFactorAuth\Model\Persistance\TwoFactorCodeRepositoryInterface;
 use Wlindabla\UserBundle\Domain\TwoFactorAuth\Model\TwoFactorCodeInterface;
-use Wlindabla\UserBundle\Domain\TwoFactorAuth\Service\TwoFactorCodeMailerServiceInterface;
+use Wlindabla\UserBundle\Domain\TwoFactorAuth\Application\Service\TwoFactorCodeMailerServiceInterface;
 
 /**
  * Orchestrates the full lifecycle of the email MFA code: generation,
@@ -45,6 +46,7 @@ final class TwoFactorCodeManager implements TwoFactorCodeManagerInterface
         private readonly TwoFactorCodeMailerServiceInterface $twoFactorCodeService,
         private readonly LoggerInterface $logger,
         private readonly ParameterBagInterface $params,
+        private readonly ?TwoFactorBackupCodeManagerInterface $backupCodeManager = null
     ) {}
 
     /**
@@ -139,28 +141,44 @@ final class TwoFactorCodeManager implements TwoFactorCodeManagerInterface
         // Tolerate case and copy-paste spaces: digits + uppercase letters.
         $normalized = strtoupper(str_replace(' ', '', $submittedCode));
 
-        if (!$this->tokenHasher->verify($normalized, $code->getCodeHash())) {
-            $code->incrementAttempts();
+        if ($this->tokenHasher->verify($normalized, $code->getCodeHash())) {
+            $code->setStatus(TwoFactorCodeStatus::VERIFIED);
             $this->repository->save($code);
+            $this->invalidatePending($userIdentifier);
+            $this->logger->info('MFA code validated successfully.', ['user' => $userIdentifier]);
 
-            $this->logger->warning('Incorrect MFA code attempt.', [
-                'user' => $userIdentifier,
-                'attempts' => $code->getAttempts(),
-            ]);
-
-            if ($code->isLocked()) {
-                throw new TwoFactorCodeLockedException();
-            }
-
-            throw new InvalidTwoFactorCodeException();
+            return;
         }
 
-        $code->setStatus(TwoFactorCodeStatus::VERIFIED);
+        // Fallback: a backup code satisfies the same pending challenge.
+        // Optional — null when the backup-code module isn't configured.
+        if (null !== $this->backupCodeManager
+            && $this->backupCodeManager->tryConsume($userIdentifier, $normalized)
+        ) {
+            $code->setStatus(TwoFactorCodeStatus::VERIFIED);
+            $this->repository->save($code);
+            $this->invalidatePending($userIdentifier);
+            $this->logger->info('MFA validated via backup code.', ['user' => $userIdentifier]);
+
+            return;
+        }
+
+        // Neither matched: counts as ONE wrong attempt on the email code's
+        // own counter — a backup-code guess is not free, it still consumes
+        // the same 5-attempt budget as a wrong email code.
+        $code->incrementAttempts();
         $this->repository->save($code);
 
-        $this->invalidatePending($userIdentifier);
+        $this->logger->warning('Incorrect MFA code attempt.', [
+            'user' => $userIdentifier,
+            'attempts' => $code->getAttempts(),
+        ]);
 
-        $this->logger->info('MFA code validated successfully.', ['user' => $userIdentifier]);
+        if ($code->isLocked()) {
+            throw new TwoFactorCodeLockedException();
+        }
+
+        throw new InvalidTwoFactorCodeException();
     }
 
     public function findActivePending(string $userIdentifier): ?TwoFactorCodeInterface

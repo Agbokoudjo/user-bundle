@@ -60,6 +60,7 @@ final class WlindablaUserBundle extends AbstractBundle
                     ->scalarNode('user_permission_group')->defaultNull()->end()
                     ->scalarNode('email_change_request')->defaultNull()->end()
                     ->scalarNode('email_change_validation')->defaultNull()->end()
+                    ->scalarNode('two_factor_backup_code')->defaultNull()->end()
                 ->end()
             ->end()
             ->scalarNode('default_role')
@@ -105,6 +106,9 @@ final class WlindablaUserBundle extends AbstractBundle
                     ->scalarNode('email_change_not_me_alert')->defaultValue('@WlindablaUser/email/security/emailChangeNotMeAlert.html.twig')->end()
                     ->scalarNode('email_change_validation_pending')->defaultValue('@WlindablaUser/email/security/emailChangeValidationPending.html.twig')->end()
                     ->scalarNode('email_change_validation_outcome')->defaultValue('@WlindablaUser/email/security/emailChangeValidationOutcome.html.twig')->end()
+                    ->scalarNode('two_factor_settings')->defaultValue('@WlindablaUser/security/twoFactorSettings.html.twig')->end()
+                    ->scalarNode('two_factor_backup_codes_generated')->defaultValue('@WlindablaUser/security/twoFactorBackupCodesGenerated.html.twig')->end()
+                    ->scalarNode('two_factor_totp_enroll')->defaultValue('@WlindablaUser/security/twoFactorTotpEnroll.html.twig')->end()
                 ->end()
             ->end()
             ->arrayNode('password_reset')
@@ -137,10 +141,32 @@ final class WlindablaUserBundle extends AbstractBundle
                 ->children()
                     ->scalarNode('firewall_name')->defaultNull()->end()
                     ->arrayNode('allowed_routes_while_pending')->scalarPrototype()->end()->defaultValue([])->end()
+                    ->arrayNode('providers')
+                        ->info('Ordered list of factor names queued on a TwoFactorToken. Supported names: "email" (always available) and "totp" (needs two_factor.totp.enabled). Per user, TwoFactorProviderDecider keeps only the providers that user can actually use.')
+                        ->scalarPrototype()->end()
+                        ->defaultValue(['email'])
+                    ->end()
+                    ->booleanNode('multi_factor')
+                        ->info('false (default, like Scheb): one provider is enough. true: ALL configured providers must be completed, in order.')
+                        ->defaultValue(false)
+                    ->end()
                     ->integerNode('inactivity_threshold_seconds')->defaultValue(2 * 3600)->end()
                     ->integerNode('absolute_cap_seconds')->defaultValue(24 * 3600)->end()
                     ->integerNode('activity_touch_throttle_seconds')->defaultValue(5 * 60)->end()
-                    ->booleanNode('support_ajax_json_response')->defaultValue(false)->end()
+                    ->arrayNode('totp')
+                        ->addDefaultsIfNotSet()
+                        ->children()
+                            ->booleanNode('enabled')->defaultFalse()->end()
+                            ->integerNode('period_seconds')->defaultValue(30)->end()
+                            ->integerNode('window_seconds')
+                                ->defaultValue(10)
+                                ->info('Must stay strictly lower than period_seconds — otphp enforces this.')
+                            ->end()
+                            ->integerNode('secret_size_bytes')->defaultValue(32)->end()
+                            ->integerNode('pending_ttl_minutes')->defaultValue(10)->end()
+                            ->integerNode('pending_max_attempts')->defaultValue(5)->end()
+                        ->end()
+                    ->end()
                 ->end()
             ->end()
             ->arrayNode('email_change')
@@ -170,6 +196,7 @@ final class WlindablaUserBundle extends AbstractBundle
                 "wlindabla_user_two_factor_show",
                     "wlindabla_user_two_factor_verify",
                     "wlindabla_user_two_factor_resend",
+                    "wlindabla_user_two_factor_totp_verify",
                     "wlindabla_user_password_reset_request",
                     "wlindabla_user_password_reset_confirm",
                     $config['routes']['login'],
@@ -180,6 +207,7 @@ final class WlindablaUserBundle extends AbstractBundle
             'wlindabla_user_two_factor_show',
             'wlindabla_user_two_factor_verify',
             'wlindabla_user_two_factor_resend',
+            'wlindabla_user_two_factor_totp_verify',
             $config['routes']['login'],
             $config['routes']['logout'],
         ];
@@ -217,7 +245,13 @@ final class WlindablaUserBundle extends AbstractBundle
             ->set('wlindabla_user.two_factor.inactivity_threshold_seconds', $config['two_factor']['inactivity_threshold_seconds'])
             ->set('wlindabla_user.two_factor.absolute_cap_seconds', $config['two_factor']['absolute_cap_seconds'])
             ->set('wlindabla_user.two_factor.activity_touch_throttle_seconds', $config['two_factor']['activity_touch_throttle_seconds'])
-            ->set('wlindabla_user.two_factor.support_ajax_json_response', $config['two_factor']['support_ajax_json_response'])
+            ->set('wlindabla_user.two_factor.providers', $config['two_factor']['providers'])
+            ->set('wlindabla_user.two_factor.multi_factor', $config['two_factor']['multi_factor'])
+            ->set('wlindabla_user.two_factor.totp.period_seconds', $config['two_factor']['totp']['period_seconds'])
+            ->set('wlindabla_user.two_factor.totp.window_seconds', $config['two_factor']['totp']['window_seconds'])
+            ->set('wlindabla_user.two_factor.totp.secret_size_bytes', $config['two_factor']['totp']['secret_size_bytes'])
+            ->set('wlindabla_user.two_factor.totp.pending_ttl_minutes', $config['two_factor']['totp']['pending_ttl_minutes'])
+            ->set('wlindabla_user.two_factor.totp.pending_max_attempts', $config['two_factor']['totp']['pending_max_attempts'])
             ->set('wlindabla_user.email_change.token_lifetime', $config['email_change']['token_lifetime'])
             ->set('wlindabla_user.email_change.retry_cooldown', $config['email_change']['retry_cooldown'])
             ->set('wlindabla_user.email_change.exempt_roles_on_self', $config['email_change']['exempt_roles_on_self'])
@@ -242,6 +276,23 @@ final class WlindablaUserBundle extends AbstractBundle
 
         if (null !== $classes['logger_login_user']) {
             $container->import('../config/services_logger_login_user.php');
+        }
+
+
+        if (true === $config['two_factor']['totp']['enabled']) {
+            if (null === $classes['two_factor_code']) {
+                throw new \LogicException('wlindabla_user.two_factor.totp.enabled requires classes.two_factor_code to be set — TOTP reuses the core two-factor challenge screen and controller.');
+            }
+
+            $container->import('../config/services_two_factor_totp.php');
+        }
+        
+        if (null !== $classes['two_factor_backup_code']) {
+            if (null === $classes['two_factor_code']) {
+                throw new \LogicException('wlindabla_user.classes.two_factor_backup_code requires classes.two_factor_code to be set — backup codes are a fallback for the email code, not a standalone factor.');
+            }
+
+            $container->import('../config/services_two_factor_backup_code.php');
         }
 
         if (null !== $classes['two_factor_code']) {

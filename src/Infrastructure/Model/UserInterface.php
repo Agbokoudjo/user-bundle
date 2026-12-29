@@ -20,7 +20,8 @@ use Symfony\Component\Security\Core\User\EquatableInterface;
 use Symfony\Component\Security\Core\User\LegacyPasswordAuthenticatedUserInterface;
 use Symfony\Component\Security\Core\User\PasswordAuthenticatedUserInterface;
 use Symfony\Component\Security\Core\User\UserInterface as SecurityUserInterface;
-use Wlindabla\UserBundle\Infrastructure\Model\TwoFactorCodeForUserInterface;
+use Wlindabla\UserBundle\Domain\User\Model\TwoFactorCodeForUserInterface;
+use Wlindabla\UserBundle\Domain\TwoFactorAuth\Model\TotpCodeForUserInterface;
 use Wlindabla\UserBundle\Infrastructure\Model\UserIdentityNormalizerInterface;
 
 /**
@@ -29,7 +30,7 @@ use Wlindabla\UserBundle\Infrastructure\Model\UserIdentityNormalizerInterface;
  * @author AGBOKOUDJO Franck <internationaleswebservices@gmail.com>
  * @package <https://github.com/Agbokoudjo/>
  */
-interface UserInterface extends SecurityUserInterface, PasswordAuthenticatedUserInterface,UserIdentityNormalizerInterface , TwoFactorCodeForUserInterface, LegacyPasswordAuthenticatedUserInterface,EquatableInterface
+interface UserInterface extends SecurityUserInterface,TotpCodeForUserInterface, PasswordAuthenticatedUserInterface,UserIdentityNormalizerInterface , TwoFactorCodeForUserInterface, LegacyPasswordAuthenticatedUserInterface,EquatableInterface
 {
     
 }

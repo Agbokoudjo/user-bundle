@@ -45,7 +45,7 @@ use Wlindabla\UserBundle\Domain\UserSession\Enum\UserSessionRevokedReason;
  * admin's routes are renamed or a dependency like Sonata is removed.
  *
  * Order matters: this must run AFTER the firewall itself, AND after
- * TwoFactorAuthListener — a second factor not yet validated must never
+ * TwoFactorAccessListener — a second factor not yet validated must never
  * let a session be registered for this browser.
  * @block: the new login is refused. A revoked UserSession row (reason: conflict) is created for this browser and
  *         the user is redirected to the conflict page (wlindabla_user_session_conflict), which then revokes that

@@ -6,6 +6,7 @@
 
 - [Requirements](#requirements)
 - [Install with Composer](#install-with-composer)
+- [With Symfony Flex (automatic setup)](#with-symfony-flex-automatic-setup)
 - [Register the bundles](#register-the-bundles)
 - [What your application must provide](#what-your-application-must-provide)
   - [1. The `app.site_name` parameter](#1-the-appsite_name-parameter)
@@ -46,6 +47,47 @@ Suggested (not required): `symfony/scheduler` — needed to clean expired user s
 ```bash
 composer require wlindabla/user-bundle
 ```
+## With Symfony Flex (automatic setup)
+
+If your application uses Symfony Flex (the default in a Symfony project), `composer require`
+also runs the bundle's **recipe**. It does the boring part for you:
+
+| Created or changed | What it contains |
+|---|---|
+| `config/bundles.php` | `WlindablaUserBundle` is registered |
+| `config/packages/wlindabla_user.yaml` | `classes.user: App\Entity\User` (required) and every optional module as a commented example |
+| `config/routes/wlindabla_user.yaml` | Imports the bundle routes (`@WlindablaUserBundle/config/routes.php`) |
+| `config/packages/wlindabla_user_cache.yaml` | The tag-aware cache pool `user_cache_provider` |
+| `config/packages/wlindabla_user_rate_limiter.yaml` | The `two_factor_resend` and `password_reset` rate limiters (example values) |
+| `config/services.yaml` | The parameters `app.site_name` and `app.env` |
+
+Flex never overwrites a file that already exists. If one of these files is already in your
+project, the recipe skips it: copy the missing part by hand from
+[What your application must provide](#what-your-application-must-provide).
+
+### What the recipe does not do
+
+A recipe cannot know your entities or your firewall. After `composer require`, you still need to:
+
+1. Create your user entity and its repository
+   ([entities and migrations](entities-and-migrations.md)), or change
+   `wlindabla_user.classes.user` to the class you already have.
+2. Configure `security.yaml` ([security integration](security-integration.md)).
+3. Configure ShareServiceBundle and MailingBundle ([related bundles](related-bundles.md)).
+4. Generate and run the migration (`doctrine:migrations:diff`, then `doctrine:migrations:migrate`).
+5. Start a Messenger worker (`php bin/console messenger:consume async_app_transport -vv`).
+6. To switch on an optional module (sessions, 2FA, login history, permissions, email change),
+   create its entities and uncomment the matching lines in `wlindabla_user.yaml`.
+
+The same checklist is printed in your terminal at the end of the installation.
+
+> **Contrib recipes.** The recipe lives in the `symfony/recipes-contrib` repository. The first
+> time you install a contrib package, Flex asks whether you accept contrib recipes. If you
+> answer no, or if Flex is not installed, nothing is created: follow the manual steps below.
+
+> **Dependencies.** The recipe only registers this bundle. ShareServiceBundle, MailingBundle,
+> VichUploaderBundle and PhoneNumberBundle have (or need) their own registration; see
+> [Register the bundles](#register-the-bundles).
 
 ## Register the bundles
 
@@ -125,11 +167,12 @@ Your **repositories** also need caches: `AbstractUserRepository` takes a `TagAwa
 
 ### 3. Rate limiters
 
-Two controllers ask Symfony for a rate limiter by name (`#[Target('…')]`):
+The controllers ask Symfony for rate limiters by name (`#[Target('…')]`):
 
 | Name | Used by |
 |---|---|
 | `two_factor_resend` | `TwoFactorAuthController::resend()` (limit per client IP) |
+| `two_factor_totp_verify` | `TwoFactorAuthController::verifyTotp()` (limit **per user**, only if `two_factor.totp.enabled`) |
 | `password_reset` | `PasswordResetRequestController` (limit per client IP) |
 
 ```yaml
@@ -140,11 +183,18 @@ framework:
             policy: sliding_window
             limit: 3
             interval: '15 minutes'
+        two_factor_totp_verify:       # only if two_factor.totp.enabled
+            policy: sliding_window
+            limit: 5
+            interval: '15 minutes'
         password_reset:
             policy: sliding_window
             limit: 5
             interval: '15 minutes'
 ```
+
+`two_factor_totp_verify` is keyed **per user**, not per IP: a TOTP secret never expires, so this limiter is what
+stops unlimited guessing from rotating IPs. Use a shared `cache_pool` if you run several workers.
 
 In the [example application](example-application.md) (Symfony 7.4) these limiters work **without** any extra alias.
 If autowiring cannot resolve them in your project, make the binding explicit with these two aliases
@@ -154,6 +204,7 @@ If autowiring cannot resolve them in your project, make the binding explicit wit
 # config/services.yaml
 services:
     Symfony\Component\RateLimiter\RateLimiterFactoryInterface $twoFactorResend: '@limiter.two_factor_resend'
+    Symfony\Component\RateLimiter\RateLimiterFactoryInterface $twoFactorTotpVerify: '@limiter.two_factor_totp_verify'
     Symfony\Component\RateLimiter\RateLimiterFactoryInterface $passwordReset: '@limiter.password_reset'
 ```
 
@@ -231,7 +282,8 @@ for **PostgreSQL**. If you do not use PostgreSQL, you override those methods in 
 |---|---|---|
 | Role-based finders of `AbstractUserRepository` (`findActiveEmailsByRole()`, `findActiveSuperAdminEmails()`, `findByUserWithExcludRole()`) | `composer require scienta/doctrine-json-functions`, a PostgreSQL `json`/`jsonb` `roles` column, and the `JSONB_EXISTS` DQL function in `doctrine.yaml` | Do not call these methods, or **override** them in your repository with a query for your database |
 | Duplicate-account detection (`findSimilarCandidates()`, `hasSuspectedDuplicate()`) | PostgreSQL with the `pg_trgm` extension and a GIN index on `identity_normalized` | **Override** `findSimilarCandidates()`, or implement `UserFindDuplicatesRepositoryInterface` yourself instead of extending the abstract class |
-| Session cleanup job | `symfony/scheduler` | Run the revoke commands by cron instead |
+| Session cleanup job | `spomky-labs/otphp` + `endroid/qr-code` | TOTP authenticator app (`two_factor.totp.enabled`) | Already required by the bundle; the TOTP secret is encrypted with `IdEncryptionInterface` (ShareServiceBundle), see [two-factor](two-factor-authentication.md#totp-authenticator-app) |
+| `symfony/scheduler` | Run the revoke commands by cron instead |
 
 Example, to run on another database: extend the abstract class and replace only the PostgreSQL methods.
 
@@ -263,6 +315,7 @@ roles column is stored.
 
 | Extra | When you need it | How |
 |---|---|---|
+| `spomky-labs/otphp` + `endroid/qr-code` | TOTP authenticator app (`two_factor.totp.enabled`) | Already required by the bundle; the TOTP secret is encrypted with `IdEncryptionInterface` (ShareServiceBundle), see [two-factor](two-factor-authentication.md#totp-authenticator-app) |
 | `symfony/scheduler` | Automatic expiry of user sessions | `composer require symfony/scheduler`, then run the scheduler worker (see [session control](session-control.md#automatic-cleanup)) |
 | Redis | You store PHP sessions in Redis and want revoked sessions removed from Redis immediately | See [session control](session-control.md#redis-session-eviction) |
 | `scienta/doctrine-json-functions` | You call the role-based finders of `AbstractUserRepository` | See [entities](entities-and-migrations.md#postgresql-specific-features) |

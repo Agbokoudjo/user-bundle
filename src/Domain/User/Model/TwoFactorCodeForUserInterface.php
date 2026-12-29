@@ -14,7 +14,7 @@ declare(strict_types=1);
  * For more information, please feel free to contact the author.
  */
 
-namespace Wlindabla\UserBundle\Infrastructure\Model;
+namespace Wlindabla\UserBundle\Domain\User\Model;
 
 /**
  * Contract of a user managed by the bundle.
@@ -24,10 +24,10 @@ namespace Wlindabla\UserBundle\Infrastructure\Model;
  */
 interface TwoFactorCodeForUserInterface{
      /**
-     * Pose les deux champs à "maintenant" (UTC) en une seule fois — appelé
-     * exclusivement par TwoFactorAuthController::verify() à la validation
-     * réussie d'un code.
-     */
+    * Sets both fields to "now" (UTC) in a single operation — called
+    * exclusively by TwoFactorAuthController::verify() upon successful
+    * validation of a code. 
+    */
     public function markTwoFactorValidated(): void ;
 
     public function getTwoFactorValidatedAt(): ?\DateTimeInterface ;
@@ -36,4 +36,16 @@ interface TwoFactorCodeForUserInterface{
     public function getTwoFactorLastCheckedAt(): ?\DateTimeInterface ;
     
     public function setTwoFactorLastCheckedAt(?\DateTimeInterface $twoFactorLastCheckedAt): void ;
+
+
+    /**
+     * Whether this user has two-factor authentication active. Secure by
+     * default (true for every new account) — the user opts OUT from their
+     * own backoffice settings, they never opt in. The bundle only exposes
+     * the contract; the host application implements the actual
+     * enable/disable UI and endpoint.
+     */
+    public function isTwoFactorEnabled(): bool;
+
+    public function setTwoFactorEnabled(bool $twoFactorEnabled): void;
 }

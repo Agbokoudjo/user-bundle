@@ -127,7 +127,7 @@ wlindabla_user:
 
 ## Listener order and why it matters
 
-The bundle adds three request listeners and a few others. The numbers are Symfony event priorities;
+The bundle adds several request listeners and a few others. The numbers are Symfony event priorities;
 **a higher number runs first**.
 
 ### `kernel.request`
@@ -136,22 +136,23 @@ The bundle adds three request listeners and a few others. The numbers are Symfon
 |---|---|---|
 | 32 | Symfony `RouterListener` (framework) | Sets the `_route` attribute. The bundle's listeners read it. |
 | 8 | Symfony security **Firewall** (framework) | Authenticates the user (form login, remember-me) and handles logout. |
-| **7** | `TwoFactorAuthListener` | Blocks the request if a second factor is required. |
+| **7** | `TwoFactorAccessListener` | Blocks the request (`AccessDeniedException`) while a `TwoFactorToken` is in `TokenStorage`. |
+| **6** | `TwoFactorFreshnessListener` | Re-challenges a user who was idle too long or whose last validation is too old. |
 | **6** | `SessionControlListener` | Checks and registers the single session. |
 
 The order **Firewall → 2FA → session** is deliberate:
 
 1. The firewall must run first because both listeners call `Security::getUser()`. Before the firewall, there is
    no user.
-2. `TwoFactorAuthListener` (7) must run **before** `SessionControlListener` (6). The source comment says:
+2. `TwoFactorAccessListener` (7) must run **before** `SessionControlListener` (6). The source comment says:
    *"while the code isn't validated, no UserSession should be created for this browser."* If the session
    check ran first, a user who has not finished 2FA could already revoke another device's session
    (`takeover`) or be recorded as the active session.
 3. Both listeners only act for the firewall named in the configuration. Requests that belong to another
    firewall (for example the `dev` firewall for the profiler) are ignored.
 
-> **Handled by the bundle.** Routes in `allowed_routes_while_pending` are not blocked by the 2FA listener, so they
-> continue to `SessionControlListener`. The bundle therefore adds the three 2FA routes and your login and logout
+> **Handled by the bundle.** Routes in `allowed_routes_while_pending` are not blocked by the 2FA gate, so they
+> continue to `SessionControlListener`. The bundle therefore adds the 2FA verification routes and your login and logout
 > routes to `session_control.excluded_routes` by itself, so a session cannot be registered while a code is pending.
 > Older versions needed you to list them in both places. See [known issues](known-issues.md#session-registered-before-2fa).
 
@@ -159,13 +160,13 @@ The order **Firewall → 2FA → session** is deliberate:
 
 | Event | Priority | Listener | Job |
 |---|---|---|---|
-| `SecurityEvents::INTERACTIVE_LOGIN` | **10** | `LoginSubscriber::onRequireTwoFactor` | Sets the 2FA pending flag and sends the code. Runs first on purpose (see below). |
+| `SecurityEvents::INTERACTIVE_LOGIN` | **10** | `LoginSubscriber::onRequireTwoFactor` | Wraps the token in a `TwoFactorToken` and sends the email code. Runs first on purpose (see below). |
 | `SecurityEvents::INTERACTIVE_LOGIN` | 0 | `LoginSubscriber::onLastLoginUpdate` | Dispatches the login log entry. |
 | `SecurityEvents::INTERACTIVE_LOGIN` | 0 | `LoginSubscriber::onMarkPendingSession` | Stores the session registration data in the PHP session. |
 | `LogoutEvent` | **10** | `LogoutSubscriber` | Revokes the `UserSession` row and clears the user cache. |
 
 Why `onRequireTwoFactor` has priority 10: if a second factor is required, the session must not yet be
-treated as "pending final registration". The 2FA flag must exist before anything else happens.
+treated as "pending final registration". The `TwoFactorToken` must be in place before anything else happens.
 
 Why the session row is not created at login: at `INTERACTIVE_LOGIN` time the PHP session id is **not final** —
 Symfony's session fixation protection regenerates it right after authentication. So `LoginSubscriber` only
@@ -177,22 +178,24 @@ the **next request**, when the id is final.
 | Priority | Listener | Job |
 |---|---|---|
 | 5 | `EntityInUseExceptionListener` | Turns `EntityInUseException` into a JSON `409` (AJAX) or a flash message and a redirect. |
-| 2 | `AccessDeniedSubscriber` | Shows a 403 page or JSON `403` for **authenticated** users. |
+| 2 | `AccessDeniedSubscriber` | If a `TwoFactorToken` is pending: redirects to the 2FA page (JSON `401` + `redirect` for AJAX). Otherwise shows a 403 page or JSON `403` for **authenticated** users. |
 
-`AccessDeniedSubscriber` (priority 2) runs before Symfony's own security exception listener, so for logged-in
-users the 403 page is rendered by the bundle. For anonymous users it does nothing and Symfony redirects to the
-login page as usual.
+`AccessDeniedSubscriber` (priority 2) runs before Symfony's own security exception listener. This is what turns the
+`AccessDeniedException` thrown by the 2FA listeners into a redirect to `wlindabla_user_two_factor_show` (see
+[frontend and AJAX](frontend-ajax.md#what-the-frontend-receives-while-2fa-is-pending)); for any other denied
+request from a logged-in user it renders the bundle's 403 page. For anonymous users it does nothing and Symfony
+redirects to the login page as usual.
 
 ---
 
 ## Remember-me
 
 A user restored by a **remember-me cookie** does **not** trigger `INTERACTIVE_LOGIN`. That means the login
-subscriber never sets the 2FA flag for them. The bundle closes this gap:
+subscriber never wraps their token in a `TwoFactorToken`. The bundle closes this gap:
 
-- `TwoFactorAuthListener` falls back to the freshness dates stored on the user account
-  (`twoFactorValidatedAt`, `twoFactorLastCheckedAt`). If they are missing or too old, it starts a new
-  challenge (context `remember_me_refresh`).
+- `TwoFactorFreshnessListener` reads the freshness dates stored on the user account
+  (`twoFactorValidatedAt`, `twoFactorLastCheckedAt`). If they are missing or too old, it wraps the token in a
+  new `TwoFactorToken` and starts a new challenge (context `remember_me_refresh`).
 - `SessionControlListener` creates the `UserSession` row silently when it finds none for the current session id.
 
 ---
@@ -200,13 +203,16 @@ subscriber never sets the 2FA flag for them. The bundle closes this gap:
 ## Login: what happens after the password is correct
 
 1. Symfony authenticates the user and dispatches `INTERACTIVE_LOGIN`.
-2. If the 2FA module is enabled, `LoginSubscriber` sets `_2fa_pending = true` in the session **before** sending
-   the code (fail closed: even if sending the email fails, access stays blocked), then dispatches
-   `TwoFactorCodeManagerInterface::generateAndSendAsync()` through the async dispatcher.
+2. If the 2FA module is enabled and the user has not turned 2FA off, `LoginSubscriber` asks
+   `TwoFactorProviderDecider` which providers apply and puts a `TwoFactorToken` in `TokenStorage` **before**
+   sending anything (fail closed: even if sending the email fails, access stays blocked). If `email` is the
+   current provider it then dispatches `TwoFactorCodeManagerInterface::generateAndSendAsync()` through the
+   async dispatcher.
 3. A login log row is dispatched (`LoggerLoginUserManagerInterface::createAndSave`).
 4. The pending session registration is stored in the session.
-5. On the next request, `TwoFactorAuthListener` sends the user to the 2FA page. After the code is verified,
-   `SessionControlListener` registers the session.
+5. On the next request, `TwoFactorAccessListener` denies access and `AccessDeniedSubscriber` sends the user to
+   the 2FA page. After the code is verified, the real token is restored and `SessionControlListener` registers
+   the session.
 
 See [Two-factor authentication](two-factor-authentication.md) for the complete flow.
 

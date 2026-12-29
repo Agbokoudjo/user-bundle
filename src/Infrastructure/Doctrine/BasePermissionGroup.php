@@ -29,7 +29,7 @@ use Wlindabla\UserBundle\Domain\Permission\Model\PermissionRoleInterface;
  * @package <https://github.com/Agbokoudjo/>
  */
 #[ORM\MappedSuperclass]
-abstract class PermissionGroup extends AbstractPermissionGroup
+abstract class BasePermissionGroup extends AbstractPermissionGroup
 {
     #[ORM\Id]
     #[ORM\Column(type: 'string', length: 50, unique: true)]

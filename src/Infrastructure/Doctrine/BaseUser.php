@@ -183,6 +183,69 @@ abstract class BaseUser extends AbstractBaseUser implements UserInterface
     #[ORM\Column(type: 'string', length: 255, unique: true, nullable: true)]
     protected ?string $slug = null;
     
+    /**
+     * Self-service two-factor toggle, set by the user from their own account
+     * settings (Google-style "2-Step Verification" panel in the backoffice).
+     * Secure by default: true for every new account. The user may turn it
+     * off themselves from their own interface; the bundle never forces it
+     * back on and never exposes an admin-side override — that stays a
+     * host-application concern if ever needed.
+     */
+    #[ORM\Column(type: 'boolean', options: ['default' => true])]
+    #[Groups(['user:cache', 'user:security', 'user:read'])]
+    protected bool $twoFactorEnabled = true;
+
+
+    /**
+     * Encrypted TOTP provisioning URI (otpauth://...), confirmed and active.
+     * Encrypted via IdEncryptionInterface before persisting — never stored
+     * in clear text, it embeds the raw TOTP secret.
+     */
+    #[ORM\Column(type: 'string', length: 255, nullable: true)]
+    #[Groups(['user:security'])]
+    protected ?string $totpProvisioningUriEncrypted = null;
+
+    /**
+     * Encrypted provisioning URI generated during enrollment, not yet
+     * confirmed by a successful code entry. Lives in the database rather
+     * than the PHP session — survives session regeneration, visible across
+     * tabs/devices, consistent with the rest of this bundle's pending-state
+     * design (no PENDING_2FA-style session flags).
+     */
+    #[ORM\Column(type: 'string', length: 255, nullable: true)]
+    #[Groups(['user:security'])]
+    protected ?string $totpPendingProvisioningUriEncrypted = null;
+
+    /**
+     * When the pending enrollment was generated — enforces a short TTL
+     * (10 minutes, same as the email code) so an abandoned QR-code scan
+     * doesn't leave a stale secret sitting in the database indefinitely.
+     */
+    #[ORM\Column(type: 'datetime_immutable', nullable: true)]
+    #[Groups(['user:security'])]
+    protected ?\DateTimeImmutable $totpPendingCreatedAt = null;
+
+    /**
+     * Last TOTP time-step counter successfully consumed (floor(timestamp /
+     * period), independent of otphp's internal verification — computed and
+     * tracked by this bundle). A submitted code mapping to this counter or
+     * an earlier one is rejected outright: closes the replay window that a
+     * valid, tolerant `window` setting would otherwise leave open.
+     */
+    #[ORM\Column(type: 'bigint', nullable: true)]
+    protected ?int $totpLastUsedCounter = null;
+
+    /**
+     * Failed confirmation attempts against the PENDING enrollment (not the
+     * active secret, which is rate-limited separately via Symfony's
+     * RateLimiter). Mirrors BaseTwoFactorCode's own attempts/maxAttempts
+     * pattern — exceeding it invalidates the pending enrollment outright
+     * (the user restarts enrollment; nothing to "unlock", it's self-service
+     * by nature).
+     */
+    #[ORM\Column(type: 'smallint', options: ['default' => 0])]
+    protected int $totpPendingAttempts = 0;
+
     public function getIdentityNormalized(): string
     {
         return $this->identityNormalized;
@@ -290,4 +353,75 @@ abstract class BaseUser extends AbstractBaseUser implements UserInterface
     public function setTwoFactorValidatedAt(?\DateTimeInterface $twoFactorValidatedAt): void { $this->twoFactorValidatedAt = $twoFactorValidatedAt; }
     public function getTwoFactorLastCheckedAt(): ?\DateTimeInterface { return $this->twoFactorLastCheckedAt; }
     public function setTwoFactorLastCheckedAt(?\DateTimeInterface $twoFactorLastCheckedAt): void { $this->twoFactorLastCheckedAt = $twoFactorLastCheckedAt; }
+
+    public function isTwoFactorEnabled(): bool
+    {
+        return $this->twoFactorEnabled;
+    }
+
+    public function setTwoFactorEnabled(bool $twoFactorEnabled): void
+    {
+        $this->twoFactorEnabled = $twoFactorEnabled;
+    }
+
+
+    public function getTotpProvisioningUriEncrypted(): ?string
+    {
+        return $this->totpProvisioningUriEncrypted;
+    }
+
+    public function setTotpProvisioningUriEncrypted(?string $encrypted): void
+    {
+        $this->totpProvisioningUriEncrypted = $encrypted;
+    }
+
+    public function isTotpEnrolled(): bool
+    {
+        return null !== $this->totpProvisioningUriEncrypted;
+    }
+
+    public function getTotpPendingProvisioningUriEncrypted(): ?string
+    {
+        return $this->totpPendingProvisioningUriEncrypted;
+    }
+
+    public function setTotpPendingProvisioningUriEncrypted(?string $encrypted): void
+    {
+        $this->totpPendingProvisioningUriEncrypted = $encrypted;
+    }
+
+    public function getTotpPendingCreatedAt(): ?\DateTimeInterface
+    {
+        return $this->totpPendingCreatedAt;
+    }
+
+    public function setTotpPendingCreatedAt(?\DateTimeInterface $createdAt): void
+    {
+        $this->totpPendingCreatedAt = $createdAt;
+    }
+
+    public function getTotpLastUsedCounter(): ?int
+    {
+        return $this->totpLastUsedCounter;
+    }
+
+    public function setTotpLastUsedCounter(?int $counter): void
+    {
+        $this->totpLastUsedCounter = $counter;
+    }
+
+    public function getTotpPendingAttempts(): int
+    {
+        return $this->totpPendingAttempts;
+    }
+
+    public function incrementTotpPendingAttempts(): void
+    {
+        ++$this->totpPendingAttempts;
+    }
+
+    public function resetTotpPendingAttempts(): void
+    {
+        $this->totpPendingAttempts = 0;
+    }
 }

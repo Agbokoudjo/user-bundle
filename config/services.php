@@ -14,8 +14,8 @@ declare(strict_types=1);
  * For more information, please feel free to contact the author.
  */
 
-use Wlindabla\UserBundle\UI\Console\ResetUserPasswordCommand;
 use Symfony\Component\DependencyInjection\Loader\Configurator\ContainerConfigurator;
+use Wlindabla\UserBundle\Domain\TwoFactorAuth\Application\Service\TwoFactorProviderDeciderInterface;
 use Wlindabla\UserBundle\Domain\User\Application\CommandHandler\ApplyEmailVerificationHandler;
 use Wlindabla\UserBundle\Domain\User\Application\CommandHandler\GenerateTemporaryPasswordHandler;
 use Wlindabla\UserBundle\Domain\User\Application\CommandHandler\ToggleUserAccountHandler;
@@ -39,6 +39,7 @@ use Wlindabla\UserBundle\Infrastructure\Persistance\DoctrineUserManager;
 use Wlindabla\UserBundle\Infrastructure\Persistance\UserManagerDoctrineReference;
 use Wlindabla\UserBundle\Infrastructure\Routing\WlindablaRouteLoader;
 use Wlindabla\UserBundle\Infrastructure\Security\Provider\CacheUserProviderInterface;
+use Wlindabla\UserBundle\Infrastructure\Security\Provider\TwoFactorProviderDecider;
 use Wlindabla\UserBundle\Infrastructure\Security\Provider\UserProvider;
 use Wlindabla\UserBundle\Infrastructure\Security\SecurityContextInterface;
 use Wlindabla\UserBundle\Infrastructure\Security\SymfonySecurityContextAdapter;
@@ -52,6 +53,7 @@ use Wlindabla\UserBundle\Infrastructure\Templating\TemplateRegistry;
 use Wlindabla\UserBundle\Infrastructure\Templating\TemplateRegistryInterface;
 use Wlindabla\UserBundle\UI\Console\CreateAdminUserCommand;
 use Wlindabla\UserBundle\UI\Console\GenerateTemporaryPasswordCommand;
+use Wlindabla\UserBundle\UI\Console\ResetUserPasswordCommand;
 use Wlindabla\UserBundle\UI\Console\ToggleAdminUserAccountCommand;
 use Wlindabla\UserBundle\UI\Http\Controller\Admin\AdminFormLoginController;
 use Wlindabla\UserBundle\UI\Http\Controller\Admin\UserLogoutController;
@@ -161,9 +163,14 @@ return static function (ContainerConfigurator $container): void {
     $services->set(DoctrineUserEventListener::class);
     $services->set(UserIdentityNormalizerDoctrineLifecycleListener::class);
     $services->set(UpdateProfileSuccessListener::class);
-    $services->set(LoginSubscriber::class);
+    $services->set(LoginSubscriber::class)
+        ->arg('$twoFactorProviders', '%wlindabla_user.two_factor.providers%')
+        ->arg('$multiFactor', '%wlindabla_user.two_factor.multi_factor%');
 
     $services->set(SymfonySecurityContextAdapter::class);
     $services->alias(SecurityContextInterface::class, SymfonySecurityContextAdapter::class);
     $services->set(PasswordResetRequestType::class);
+
+    $services->set(TwoFactorProviderDecider::class);
+    $services->alias(TwoFactorProviderDeciderInterface::class, TwoFactorProviderDecider::class);
 };

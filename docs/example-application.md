@@ -37,7 +37,7 @@ flowchart TD
       B["sonata_admin  pattern /admin(.*)<br/>user provider: UserProvider<br/>form_login + remember_me + logout"]
       C["main  - in-memory provider (public site)"]
     end
-    B --> D[TwoFactorAuthListener]
+    B --> D[TwoFactorAccessListener + TwoFactorFreshnessListener]
     D --> E[SessionControlListener  policy=block]
     E --> F[(user_sessions)]
     D --> G[(two_factor_codes)]
@@ -77,13 +77,13 @@ wlindabla_user:
         inactivity_threshold_seconds: 1800        # 30 minutes of inactivity => new code
         absolute_cap_seconds: 28800               # 8 hours = one working session
         activity_touch_throttle_seconds: 60
-        support_ajax_json_response: true          # AJAX gets JSON 401 (see frontend-ajax.md)
         allowed_routes_while_pending:
             - wlindabla_sonata_admin_user_login
             - wlindabla_sonata_admin_user_logout
             - wlindabla_user_two_factor_show
             - wlindabla_user_two_factor_verify
             - wlindabla_user_two_factor_resend
+            - wlindabla_user_two_factor_totp_verify
             - wlindabla_user_password_reset_request
             - wlindabla_user_password_reset_confirm
 ```
@@ -405,7 +405,7 @@ directory: it replaces bundle templates with its own, using Symfony's standard b
 | One firewall (`sonata_admin`) for 2FA **and** session control | The two listeners must guard the same perimeter |
 | `policy: block` | Stricter than the default `takeover`: nobody can kick an admin out by logging in elsewhere |
 | 2FA inactivity of 30 min, cap of 8 h | Matches a working day. Defaults are 2 h and 24 h |
-| `support_ajax_json_response: true` | Sonata pages make many AJAX calls; JSON is easier to handle than a followed redirect |
+| AJAX-aware 2FA answer (built in) | Sonata pages make many AJAX calls; a pending challenge answers `401` + JSON `redirect` instead of a followed redirect ([details](frontend-ajax.md)) |
 | `session_fixation_strategy: migrate` | Required by the way sessions are registered |
 | Redis eviction with the **same prefix** as the session handler | A revoked session is really removed from Redis |
 | Its own handlers in `allowed_services` only | The user bundle manages its own whitelist |
@@ -421,8 +421,8 @@ that stop the application.
    a deprecation notice when it is set. What works is the class constant `ROLE_DEFAULT` in the entity. Remove the
    YAML line. Note too that every account of this application is an administrator by design, which is acceptable
    only if no non-admin account can ever exist in that table.
-2. **`session_control.excluded_routes` is no longer needed here.** The bundle now skips the three 2FA routes and
-   the login and logout routes by itself, so a session is not registered before the code is validated
+2. **`session_control.excluded_routes` is no longer needed here.** The bundle now skips the 2FA verification routes
+   and the login and logout routes by itself, so a session is not registered before the code is validated
    ([details](known-issues.md#session-registered-before-2fa)). The same is true for
    `allowed_routes_while_pending`: the example's list of 7 routes is now redundant (it is harmless).
 3. **`two_factor_resend` limiter** has no `cache_pool`. With several FrankenPHP workers, counters are not shared

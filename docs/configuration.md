@@ -95,11 +95,20 @@ wlindabla_user:
             - wlindabla_user_two_factor_show
             - wlindabla_user_two_factor_verify
             - wlindabla_user_two_factor_resend
+            - wlindabla_user_two_factor_totp_verify
             - wlindabla_user_logout
+        providers: ['email']                    # ordered factors the bundle may use: "email", "totp". Default ['email']
+        multi_factor: false                     # false: one provider is enough (default). true: ALL available ones are required
+        totp:
+            enabled: false                      # true = authenticator-app module (needs classes.two_factor_code)
+            period_seconds: 30                  # TOTP time step
+            window_seconds: 10                  # accepted clock drift; must stay strictly lower than period_seconds
+            secret_size_bytes: 32               # size of the generated secret
+            pending_ttl_minutes: 10             # how long an unconfirmed enrollment stays valid
+            pending_max_attempts: 5             # wrong confirmation codes before the enrollment is locked
         inactivity_threshold_seconds: 7200      # sliding window: 2 hours without activity => new code (default 2*3600)
         absolute_cap_seconds: 86400             # hard limit since the last validation: 24 hours (default 24*3600)
         activity_touch_throttle_seconds: 300    # write the activity heartbeat at most every 5 minutes (default 5*60)
-        support_ajax_json_response: false       # false = HTTP redirect for everyone; true = JSON 401 for AJAX requests
 
     email_change:                          # used only if the email change module is on
         token_lifetime: 3600               # seconds a request/token stays valid (default 1 hour)
@@ -122,6 +131,7 @@ wlindabla_user:
 | `user_session` | string \| null | `null` | no | Switches on the **user session** module. |
 | `logger_login_user` | string \| null | `null` | no | Switches on the **login logger** module. |
 | `two_factor_code` | string \| null | `null` | no | Switches on the **two-factor** module. |
+| `two_factor_backup_code` | string \| null | `null` | no | Switches on **backup codes** (fallback for the email code). Requires `two_factor_code`. |
 | `permission_role` | string \| null | `null` | no | Permission module (all four required together). |
 | `permission_group` | string \| null | `null` | no | Permission module. |
 | `user_permission_role` | string \| null | `null` | no | Permission module. |
@@ -205,7 +215,7 @@ for the variables each template receives.
 | `firewall_name` | string \| null | `null` | **Required** when `classes.user_session` is set. Name of the firewall to guard. |
 | `inactivity_hours` | integer | `4` | Used only by the session cleanup schedule: sessions inactive for this long are revoked. Without `symfony/scheduler` this value has no effect. |
 | `max_duration_hours` | integer | `24` | Maximum session age. Used by the cleanup job and shown in the "expired" message. Also passed to `SessionControlListener`. Align it with your `remember_me` lifetime. |
-| `excluded_routes` | list of strings | `[]` | **Extra** route names the listener ignores. The bundle always adds `wlindabla_user_two_factor_show`, `wlindabla_user_two_factor_verify`, `wlindabla_user_two_factor_resend`, and your `routes.login` and `routes.logout` names, so a session is never registered while a code is pending. |
+| `excluded_routes` | list of strings | `[]` | **Extra** route names the listener ignores. The bundle always adds `wlindabla_user_two_factor_show`, `wlindabla_user_two_factor_verify`, `wlindabla_user_two_factor_resend`, `wlindabla_user_two_factor_totp_verify`, and your `routes.login` and `routes.logout` names, so a session is never registered while a code is pending. |
 | `redis_session_prefix` | string \| null | `null` | The bundle does not use it itself (the Redis evictor is opt-in). It is exposed as the parameter `wlindabla_user.session_control.redis_session_prefix`, so your own `services.yaml` can reuse it. See [session control](session-control.md#redis-session-eviction). |
 
 ### `two_factor`
@@ -213,15 +223,23 @@ for the variables each template receives.
 | Key | Type | Default | Meaning |
 |---|---|---|---|
 | `firewall_name` | string \| null | `null` | **Required** when `classes.two_factor_code` is set. Use the same firewall as `session_control`. |
-| `allowed_routes_while_pending` | list of strings | `[]` | **Extra** route names that stay reachable while a code is pending. The bundle always adds, by itself: the 3 two-factor routes, the 2 password-reset routes, and your `routes.login` and `routes.logout` names (see below). |
+| `allowed_routes_while_pending` | list of strings | `[]` | **Extra** route names that stay reachable while a second factor is pending. The bundle always adds, by itself: the 4 verification routes (`show`, `verify`, `resend`, `totp_verify`), the 2 password-reset routes, and your `routes.login` and `routes.logout` names (see below). The settings routes (`/account/2fa/*`) are deliberately **not** added. |
+| `providers` | list of strings | `['email']` | Ordered list of factors the bundle may use: `email` (always available) and `totp` (needs `totp.enabled`). For each user, `TwoFactorProviderDecider` keeps only the ones that user can actually complete (e.g. `totp` only if they enrolled an authenticator app). |
+| `multi_factor` | boolean | `false` | `false` (like Scheb/2FA): one completed provider is enough, the decider picks the best one (TOTP before email). `true`: every available provider must be completed, in order. |
+| `totp.enabled` | boolean | `false` | Switches on the TOTP module. Requires `classes.two_factor_code`; no entity of its own (state lives on `BaseUser`). Needs `spomky-labs/otphp` and `endroid/qr-code`. |
+| `totp.period_seconds` | integer | `30` | TOTP time step, in seconds. |
+| `totp.window_seconds` | integer | `10` | Accepted clock drift. Must stay strictly lower than `period_seconds` (otphp enforces it). |
+| `totp.secret_size_bytes` | integer | `32` | Size of the generated secret. |
+| `totp.pending_ttl_minutes` | integer | `10` | How long an unconfirmed enrollment (QR code shown, code not yet entered) stays valid. |
+| `totp.pending_max_attempts` | integer | `5` | Wrong confirmation codes allowed before the pending enrollment is locked. |
 | `inactivity_threshold_seconds` | integer | `7200` | Sliding window. If the last activity is older than this, a new code is required. |
 | `absolute_cap_seconds` | integer | `86400` | Maximum age of the last successful validation, even if the user is always active. |
 | `activity_touch_throttle_seconds` | integer | `300` | The activity timestamp is written at most once per this many seconds. |
-| `support_ajax_json_response` | boolean | `false` | `false`: always an HTTP redirect. `true`: JSON `401` for AJAX (XHR) requests. See [frontend and AJAX](frontend-ajax.md). |
 
-> **Routes added automatically.** `TwoFactorAuthListener` blocks every request of the guarded firewall while a
-> code is pending, except the allowed routes. The bundle now merges your list with this built-in list:
+> **Routes added automatically.** `TwoFactorAccessListener` blocks every request of the guarded firewall while a
+> `TwoFactorToken` is pending, except the allowed routes. The bundle merges your list with this built-in list:
 > `wlindabla_user_two_factor_show`, `wlindabla_user_two_factor_verify`, `wlindabla_user_two_factor_resend`,
+> `wlindabla_user_two_factor_totp_verify`,
 > `wlindabla_user_password_reset_request`, `wlindabla_user_password_reset_confirm`, plus the names you set in
 > `routes.login` and `routes.logout`. So you only list **your own** extra routes (for example a public
 > "contact" page that must stay reachable). Listing the built-in ones again is harmless. (Older versions
@@ -248,6 +266,8 @@ How to use this module (policy class, entities, controllers): [Email change modu
 |---|---|
 | `classes.user_session` set but `session_control.firewall_name` is `null` | `…session_control.firewall_name is required.` |
 | `classes.two_factor_code` set but `two_factor.firewall_name` is `null` | `…two_factor.firewall_name is required.` |
+| `two_factor.totp.enabled` without `classes.two_factor_code` | `…totp.enabled requires classes.two_factor_code…` |
+| `classes.two_factor_backup_code` without `classes.two_factor_code` | `…two_factor_backup_code requires classes.two_factor_code…` |
 | Only some of the four permission classes are set | `The Permission module requires all four …` |
 | Only one of the two email change classes is set | `The EmailChange module requires both …` |
 
@@ -266,7 +286,8 @@ wlindabla_user.routes.{login,login_path,logout,logout_path,home,dashboard}
 wlindabla_user.password_reset.{request_path,confirm_path}
 wlindabla_user.session_control.{policy,inactivity_hours,max_duration_hours,firewall_name,excluded_routes,redis_session_prefix}
 wlindabla_user.two_factor.{firewall_name,allowed_routes_while_pending,inactivity_threshold_seconds,
-                           absolute_cap_seconds,activity_touch_throttle_seconds,support_ajax_json_response}
+                           absolute_cap_seconds,activity_touch_throttle_seconds,providers,multi_factor,
+                           totp.{period_seconds,window_seconds,secret_size_bytes,pending_ttl_minutes,pending_max_attempts}}
 wlindabla_user.email_change.{token_lifetime,retry_cooldown,exempt_roles_on_self,recovery_initiator_role}
 wlindabla_user.routing.enabled_modules             (list: core, user_session, two_factor, email_change)
 ```

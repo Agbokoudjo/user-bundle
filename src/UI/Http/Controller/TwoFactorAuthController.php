@@ -26,10 +26,12 @@ use Symfony\Component\HttpKernel\Attribute\AsController;
 use Symfony\Component\HttpKernel\Exception\TooManyRequestsHttpException;
 use Symfony\Component\RateLimiter\RateLimiterFactoryInterface;
 use Symfony\Component\Routing\Attribute\Route;
+use Symfony\Component\Security\Core\Authentication\Token\Storage\TokenStorageInterface;
 use Symfony\Component\Security\Http\Util\TargetPathTrait;
 use Symfony\Contracts\Translation\TranslatorInterface;
+use Wlindabla\UserBundle\Domain\TwoFactorAuth\Application\Manager\TotpManagerInterface;
 use Wlindabla\UserBundle\Domain\TwoFactorAuth\Application\Manager\TwoFactorCodeManagerInterface;
-use Wlindabla\UserBundle\Domain\TwoFactorAuth\Enum\TwoFactorAuthKey;
+use Wlindabla\UserBundle\Domain\TwoFactorAuth\Exception\InvalidTotpCodeException;
 use Wlindabla\UserBundle\Domain\TwoFactorAuth\Exception\InvalidTwoFactorCodeException;
 use Wlindabla\UserBundle\Domain\TwoFactorAuth\Exception\TwoFactorCodeLockedException;
 use Wlindabla\UserBundle\Domain\TwoFactorAuth\Exception\TwoFactorSendThrottledException;
@@ -37,6 +39,7 @@ use Wlindabla\UserBundle\Domain\User\Application\Manager\UserManagerInterface;
 use Wlindabla\UserBundle\Infrastructure\Model\UserInterface;
 use Wlindabla\UserBundle\Infrastructure\Routing\GeneratesOptionalRouteUrlTrait;
 use Wlindabla\UserBundle\Infrastructure\Security\Provider\CacheUserProviderInterface;
+use Wlindabla\UserBundle\Infrastructure\Security\Token\TwoFactorToken;
 use Wlindabla\UserBundle\Infrastructure\Templating\TemplateRegistryInterface;
 use Wlindabla\UserBundle\UI\Http\Controller\Trait\ResolvesManagedCurrentUserTrait;
 
@@ -64,14 +67,30 @@ final class TwoFactorAuthController extends AbstractController
         private readonly TranslatorInterface $translator,
         private readonly \Symfony\Component\Routing\Generator\UrlGeneratorInterface $urlGenerator,
         private readonly LoggerInterface $logger,
+        private readonly TokenStorageInterface $tokenStorage,
+        private readonly ?TotpManagerInterface $totpManager = null,
         private readonly ?string $loginRouteName = null,
         private readonly ?string $homeRouteName = null,
         private readonly ?string $logoutRouteName = null,
         private readonly ?string $firewallName = null
     ) {}
 
+    /**
+     * Second-factor challenge screen, provider-agnostic.
+     *
+     * Renders the form matching whichever provider TwoFactorToken currently
+     * has active (getCurrentProvider()) — email code input, or TOTP 6-digit
+     * input — without this controller knowing provider-specific details
+     * itself; the template picks the right partial from the `provider`
+     * variable alone.
+     *
+     * Guard is based on TwoFactorToken presence in TokenStorage, not a
+     * database lookup: deliberately provider-agnostic, since a TOTP
+     * challenge has no database row to query (see the commit that replaced
+     * findActivePending() here).
+     */
     #[Route('/admin/2fa/show', name: 'wlindabla_user_two_factor_show', methods: ['GET'])]
-    public function show(Request $request): Response
+    public function show(): Response
     {
         /** @var UserInterface|null $user */
         $user = $this->getUser();
@@ -80,17 +99,21 @@ final class TwoFactorAuthController extends AbstractController
             return $this->redirect($this->safeGenerateUrl($this->loginRouteName, $this->urlGenerator, $this->logger) ?? '/');
         }
 
-        // Nothing pending (already validated, or a direct hit without
-        // going through login first) → no reason to be here.
-        if (null === $this->twoFactorCodeManager->findActivePending($user->getUserIdentifier())
-            && !$request->getSession()->get(TwoFactorAuthKey::PENDING_2FA->value, false)
-        ) {
-            return $this->redirect($this->safeGenerateUrl($this->homeRouteName, $this->urlGenerator,$this->logger) ?? '/');
+        $currentToken = $this->tokenStorage->getToken();
+
+        // Generic, provider-agnostic guard: nothing pending (already
+        // validated, or a direct hit without going through login first).
+        // Deliberately NOT based on findActivePending() — that query is
+        // specific to the email provider and would miss a future TOTP
+        // challenge, which has no database row at all.
+        if (!$currentToken instanceof TwoFactorToken) {
+            return $this->redirect($this->safeGenerateUrl($this->homeRouteName, $this->urlGenerator, $this->logger) ?? '/');
         }
 
         return $this->render($this->templateRegistry->get('two_factor_show'), [
             'username' => $user->getUsername(),
-            'logout_url' => $this->safeGenerateUrl($this->logoutRouteName,$this->urlGenerator, $this->logger),
+            'provider' => $currentToken->getCurrentProvider(),
+            'logout_url' => $this->safeGenerateUrl($this->logoutRouteName, $this->urlGenerator, $this->logger),
         ]);
     }
 
@@ -133,17 +156,45 @@ final class TwoFactorAuthController extends AbstractController
         // factor is validated (classic trap: never keep the sessionId
         // that predates validation).
         $request->getSession()->migrate(true);
-        $request->getSession()->remove(TwoFactorAuthKey::PENDING_2FA->value);
+
+        // The actual unblock: swap the TwoFactorToken back for the real,
+        // fully-privileged token. This alone is what TwoFactorAccessListener
+        // reads — nothing session-based left to clear. Guarded defensively:
+        // reaching this line with anything other than a TwoFactorToken in
+        // TokenStorage would mean the user hit this route without ever being
+        // blocked (direct POST, stale tab) — unusual, but not fatal.
+        $currentToken = $this->tokenStorage->getToken();
+
+        if ($currentToken instanceof TwoFactorToken) {
+            // Today only "email" exists as an implemented provider — the code
+            // just verified (directly or via a backup code) always completes it.
+            // When a second provider (e.g. totp) exists, its own verify action
+            // will call markProviderComplete('totp') the same way.
+            $currentToken->markProviderComplete('email');
+
+            if ($currentToken->allProvidersComplete()) {
+                $this->tokenStorage->setToken($currentToken->getAuthenticatedToken());
+            } else {
+                // Chain mode, more providers pending: stay wrapped, keep the
+                // user on the challenge screen for the next factor.
+                $this->tokenStorage->setToken($currentToken);
+            }
+        } else {
+            $this->logger->warning('Two-factor code verified but no TwoFactorToken was pending — nothing to unwrap.', [
+                'user' => $user->getUserIdentifier(),
+            ]);
+        }
 
         // MFA freshness persisted on the ACCOUNT (not the PHP session) —
-        // this is what TwoFactorAuthListener rechecks on subsequent
+        // this is what TwoFactorFreshnessListener rechecks on subsequent
         // requests, including ones authenticated by remember-me.
         //
         // resolveManagedCurrentUser() reloads $user as an entity actually
         // managed by Doctrine — see its own docblock for the pitfall this
         // avoids. Deliberately non-blocking here: a reload failure at this
         // exact moment must never break a login flow that just succeeded
-        // its code verification.
+        // its code verification — the real token is already restored above,
+        // so access itself is not at risk even if this part fails.
         try {
             $managedUser = $this->resolveManagedCurrentUser($this->userManager, $user);
             $managedUser->markTwoFactorValidated();
@@ -152,9 +203,9 @@ final class TwoFactorAuthController extends AbstractController
             // Required: UserProvider::refreshUser() serves a cached copy
             // on every subsequent request, including the redirect to the
             // dashboard right after. Without this invalidation,
-            // TwoFactorAuthListener would keep seeing the old (often null)
-            // twoFactorValidatedAt and loop back to requesting a code,
-            // despite the successful save above.
+            // TwoFactorFreshnessListener would keep seeing the old (often
+            // null) twoFactorValidatedAt and re-open the challenge, despite
+            // the successful save above.
             $this->userProvider->invalidateUserCache($managedUser->getId());
         } catch (\Throwable $e) {
             $this->logger->error('Failed to reload the current user to persist MFA freshness.', [
@@ -213,7 +264,8 @@ final class TwoFactorAuthController extends AbstractController
             );
         }
 
-        $request->getSession()->set(TwoFactorAuthKey::PENDING_2FA->value, true);
+        // (the PENDING_2FA session flag line is gone — resending a code changes
+        // nothing about the TwoFactorToken already sitting in TokenStorage)
 
         $message = $this->trans('two_factor.resend_success');
 
@@ -292,5 +344,123 @@ final class TwoFactorAuthController extends AbstractController
         }
 
         return $this->redirectToRoute($route);
+    }
+
+    /**
+     * Deliberately duplicates verify()'s structure rather than sharing it
+     * through a common helper. An earlier attempt to extract a shared
+     * completeProviderChallenge() helper looked safe at first glance, but
+     * verify() has a try/catch block in its middle (reloading the managed
+     * user, markTwoFactorValidated(), persisting it, invalidating the user
+     * cache) that a naive "shared tail" helper would have silently dropped
+     * for this provider — a real bug, not a stylistic one: TOTP validation
+     * would never reset the freshness clock TwoFactorFreshnessListener
+     * reads, reopening the challenge on the very next request.
+     *
+     * The two methods differ in more than the manager they call: a
+     * different exception type is caught (InvalidTotpCodeException only —
+     * no TwoFactorCodeLockedException equivalent, since the ongoing TOTP
+     * secret is protected by the per-user RateLimiter above instead of a
+     * DB-backed attempts/lock counter), a different CSRF token id, and a
+     * different provider name passed to markProviderComplete(). Forcing
+     * these into one shared method would trade a small amount of repeated
+     * code for a layer of indirection on a security-critical path, with a
+     * real risk of the same silent-drop mistake recurring the next time
+     * either one changes. Explicit duplication, kept in sync by hand,
+     * reviewed in full on every change to either method.
+     */
+    #[Route('/admin/2fa/totp/verify', name: 'wlindabla_user_two_factor_totp_verify', methods: ['POST'])]
+    public function verifyTotp(
+        Request $request,
+        #[Target('two_factor_totp_verify')]
+        RateLimiterFactoryInterface $totpVerifyLimiter,
+    ): Response {
+        // The TOTP module is optional (wlindabla_user.two_factor.totp.enabled):
+        // this route always exists on the core two-factor controller, but
+        // without the module configured there is nothing to verify against.
+        if (null === $this->totpManager) {
+            throw $this->createNotFoundException();
+        }
+
+        /** @var UserInterface|null $user */
+        $user = $this->getUser();
+
+        if (null === $user) {
+            return $this->jsonOrRedirectToLogin($request, $this->trans('two_factor.session_expired_login'));
+        }
+
+        if (!$this->isCsrfTokenValid('two_factor_totp_verify', $request->request->get('_csrf_token'))) {
+            return $this->respondInvalid($request, $this->trans('two_factor.session_expired_retry'));
+        }
+
+        // Per-USER rate limiting, not per-IP: the TOTP secret is permanent,
+        // with no TTL like the email code — this is the only thing standing
+        // between an already-authenticated attacker and unlimited guesses
+        // against it, forever, across every IP they might rotate through.
+        $limiter = $totpVerifyLimiter->create($user->getUserIdentifier());
+
+        if (!$limiter->consume(1)->isAccepted()) {
+            throw new TooManyRequestsHttpException(retryAfter: 60, message: $this->trans('two_factor.rate_limited'));
+        }
+
+        $submittedCode = trim((string) $request->request->get('code', ''));
+
+        if ('' === $submittedCode) {
+            return $this->respondInvalid($request, $this->trans('two_factor.code_required'));
+        }
+
+        try {
+            $this->totpManager->verify($user, $submittedCode);
+        } catch (InvalidTotpCodeException $e) {
+            return $this->respondInvalid(
+                $request,
+                $this->translator->trans($e->getTranslationKey(), $e->getTranslationParameters(), 'WlindablaUserBundle'),
+            );
+        }
+
+        $request->getSession()->migrate(true);
+
+        $currentToken = $this->tokenStorage->getToken();
+
+        if ($currentToken instanceof TwoFactorToken) {
+            $currentToken->markProviderComplete('totp');
+
+            if ($currentToken->allProvidersComplete()) {
+                $this->tokenStorage->setToken($currentToken->getAuthenticatedToken());
+            } else {
+                $this->tokenStorage->setToken($currentToken);
+            }
+        } else {
+            $this->logger->warning('TOTP code verified but no TwoFactorToken was pending — nothing to unwrap.', [
+                'user' => $user->getUserIdentifier(),
+            ]);
+        }
+
+        // Same freshness persistence as verify() — provider-agnostic: a
+        // successful TOTP validation resets the clock TwoFactorFreshnessListener
+        // reads, exactly like a successful email code does.
+        try {
+            $managedUser = $this->resolveManagedCurrentUser($this->userManager, $user);
+            $managedUser->markTwoFactorValidated();
+            $this->userManager->save($managedUser);
+            $this->userProvider->invalidateUserCache($managedUser->getId());
+        } catch (\Throwable $e) {
+            $this->logger->error('Failed to reload the current user to persist MFA freshness.', [
+                'user' => $user->getUserIdentifier(),
+                'error' => $e->getMessage(),
+            ]);
+        }
+
+        $this->logger->info('TOTP validated, session regenerated.', ['user' => $user->getUserIdentifier()]);
+
+        $targetUrl = null;
+        if (null !== $this->firewallName) {
+            $targetUrl = $this->getTargetPath($request->getSession(), $this->firewallName);
+            if (null !== $targetUrl) {
+                $this->removeTargetPath($request->getSession(), $this->firewallName);
+            }
+        }
+
+        return $this->jsonOrRedirectTo($request, $this->trans('two_factor.verified'), $targetUrl);
     }
 }

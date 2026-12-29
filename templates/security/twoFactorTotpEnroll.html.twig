@@ -1,0 +1,164 @@
+{#
+ * This file is part of the project by AGBOKOUDJO Franck.
+ *
+ * (c) AGBOKOUDJO Franck <internationaleswebservices@gmail.com>
+ * Phone: +229 01 67 25 18 86
+ * LinkedIn: https://www.linkedin.com/in/internationales-web-apps-services-120520193/
+ * Github: https://github.com/Agbokoudjo/
+ * Company: INTERNATIONALES WEB APPS & SERVICES
+ *
+ * For more information, please feel free to contact the author.
+#}
+<!DOCTYPE html>
+<html lang="{{ app.request.locale|default('fr') }}">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>{% block title %}{{ 'two_factor.totp_enroll.page_title'|trans({}, 'WlindablaUserBundle') }}{% endblock %}</title>
+    {% block javascripts %} {% endblock %}
+    {% block stylesheets %}
+        <link href="https://fonts.googleapis.com/css2?family=Inter:wght@100..900&display=swap" rel="stylesheet">
+        <style type="text/css">
+            {% block styleInlineCss %}
+                :root {
+                    --primary: #0ec5b2;
+                    --background: #f4f6f9;
+                    --white: #ffffff;
+                    --gray: #6c757d;
+                    --border: #dee2e6;
+                    --font-family: 'Inter', sans-serif;
+                }
+                body {
+                    font-family: var(--font-family);
+                    background-color: var(--background);
+                    display: flex;
+                    justify-content: center;
+                    align-items: center;
+                    min-height: 100vh;
+                    margin: 0;
+                    color: #343a40;
+                    padding: 24px 0;
+                }
+                .tte-box {
+                    width: 100%;
+                    max-width: 440px;
+                    background-color: var(--white);
+                    border-radius: 8px;
+                    box-shadow: 0 4px 12px rgba(0, 0, 0, 0.1);
+                    padding: 28px 32px;
+                    text-align: center;
+                }
+                .tte-title { font-size: 1.2rem; font-weight: 700; margin: 0 0 6px; }
+                .tte-desc { font-size: 0.85rem; color: var(--gray); margin: 0 0 20px; }
+                .tte-qr { margin-bottom: 18px; }
+                .tte-qr img { width: 220px; height: 220px; border: 1px solid var(--border); border-radius: 6px; padding: 8px; background: #ffffff; }
+                .tte-manual {
+                    font-size: 0.78rem;
+                    color: var(--gray);
+                    margin-bottom: 20px;
+                }
+                .tte-manual code {
+                    display: block;
+                    word-break: break-all;
+                    background: var(--background);
+                    border: 1px solid var(--border);
+                    border-radius: 6px;
+                    padding: 8px;
+                    margin-top: 6px;
+                    font-family: 'Courier New', monospace;
+                }
+                label { display: block; font-size: 0.85rem; font-weight: 600; margin-bottom: 6px; text-align: left; }
+                input[type="text"] {
+                    width: 100%;
+                    padding: 10px 12px;
+                    border: 1px solid var(--border);
+                    border-radius: 6px;
+                    font-size: 1.3rem;
+                    letter-spacing: 0.3em;
+                    text-align: center;
+                    box-sizing: border-box;
+                    font-family: 'Courier New', monospace;
+                    margin-bottom: 16px;
+                }
+                button {
+                    width: 100%;
+                    padding: 11px;
+                    border: none;
+                    border-radius: 6px;
+                    font-size: 0.95rem;
+                    font-weight: 600;
+                    cursor: pointer;
+                    font-family: var(--font-family);
+                    background-color: var(--primary);
+                    color: #ffffff;
+                }
+                .tte-footer { margin-top: 16px; }
+                .tte-footer a { color: var(--gray); font-size: 0.85rem; text-decoration: none; }
+                .alert-danger {
+                    padding: 10px; border-radius: 4px; margin-bottom: 16px; font-size: 0.85rem; text-align: left;
+                    background-color: #f8d7da; color: #721c24;
+                }
+            {% endblock %}
+        </style>
+    {% endblock %}
+</head>
+<body class="{% block bodyClass %}{% endblock %}">
+    {% block tte_wrapper %}
+        <div class="tte-box {% block tte_boxClass %}{% endblock %}">
+
+            {% block tte_header %}
+                <p class="tte-title">{{ 'two_factor.totp_enroll.title'|trans({}, 'WlindablaUserBundle') }}</p>
+                <p class="tte-desc">{{ 'two_factor.totp_enroll.desc'|trans({}, 'WlindablaUserBundle') }}</p>
+            {% endblock %}
+
+            {% block tte_flashes %}
+                {% for label, messages in app.flashes %}
+                    {% for message in messages %}
+                        <div class="alert-{{ label }}">{{ message }}</div>
+                    {% endfor %}
+                {% endfor %}
+            {% endblock %}
+
+            {% block tte_qr %}
+                <div class="tte-qr">
+                    <img src="{{ qr_code_data_uri }}" alt="{{ 'two_factor.totp_enroll.qr_alt'|trans({}, 'WlindablaUserBundle') }}">
+                </div>
+            {% endblock %}
+
+            {% block tte_manual_entry %}
+                <details class="tte-manual">
+                    <summary>{{ 'two_factor.totp_enroll.manual_entry_toggle'|trans({}, 'WlindablaUserBundle') }}</summary>
+                    <code>{{ provisioning_uri }}</code>
+                </details>
+            {% endblock %}
+
+            {% block tte_confirm_form %}
+                <form method="post" action="{{ path('wlindabla_user_two_factor_totp_confirm') }}">
+                    <input type="hidden" name="_csrf_token" value="{{ csrf_token('two_factor_totp_confirm') }}">
+                    <label for="tte_code">{{ 'two_factor.totp_enroll.code_label'|trans({}, 'WlindablaUserBundle') }}</label>
+                    <input
+                        type="text"
+                        id="tte_code"
+                        name="code"
+                        inputmode="numeric"
+                        autocomplete="one-time-code"
+                        maxlength="6"
+                        minlength="6"
+                        pattern="^[0-9]{6}$"
+                        placeholder="000000"
+                        required
+                        autofocus
+                    >
+                    <button type="submit">{{ 'two_factor.totp_enroll.confirm_button'|trans({}, 'WlindablaUserBundle') }}</button>
+                </form>
+            {% endblock %}
+
+            {% block tte_footer %}
+                <div class="tte-footer">
+                    <a href="{{ path('wlindabla_user_two_factor_settings') }}">{{ 'two_factor.totp_enroll.cancel_link'|trans({}, 'WlindablaUserBundle') }}</a>
+                </div>
+            {% endblock %}
+        </div>
+    {% endblock %}
+</body>
+</html>

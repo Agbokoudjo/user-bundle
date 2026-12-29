@@ -47,7 +47,9 @@
         "symfony/http-foundation": "^6.4|^7.4|^8.0",
         "symfony/routing": "^6.4|^7.4|^8.0",
         "symfony/mailer": "^6.4|^7.4|^8.0",
-        "scienta/doctrine-json-functions": "^6.0"
+        "scienta/doctrine-json-functions": "^6.0",
+        "spomky-labs/otphp": "^11.5",
+        "endroid/qr-code": "^6.1"
     },
     "autoload": {
     "psr-4": { "Wlindabla\\UserBundle\\": "src/" }

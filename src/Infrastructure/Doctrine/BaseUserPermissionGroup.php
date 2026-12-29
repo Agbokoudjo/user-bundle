@@ -25,13 +25,13 @@ use Wlindabla\UserBundle\Domain\Permission\Model\PermissionGroupInterface;
  *
  *   #[ORM\Entity]
  *   #[ORM\Table(name: 'user_permission_group')]
- *   class UserPermissionGroup extends \Wlindabla\UserBundle\Infrastructure\Doctrine\UserPermissionGroup {}
+ *   class BaseUserPermissionGroup extends \Wlindabla\UserBundle\Infrastructure\Doctrine\UserPermissionGroup {}
  *
  * @author AGBOKOUDJO Franck <internationaleswebservices@gmail.com>
  * @package <https://github.com/Agbokoudjo/>
  */
 #[ORM\MappedSuperclass]
-abstract class UserPermissionGroup extends AbstractUserPermissionGroup
+abstract class BaseUserPermissionGroup extends AbstractUserPermissionGroup
 {
     #[ORM\Id]
     #[ORM\GeneratedValue]

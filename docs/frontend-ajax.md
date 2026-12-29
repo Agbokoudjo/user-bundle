@@ -3,7 +3,7 @@
 [← Back to the README](../README.md)
 
 This page explains what your JavaScript must do when a request is blocked by **two-factor authentication**
-or by the **single-session policy**.
+(pending first factor challenge or a mid-session re-challenge) or by the **single-session policy**.
 
 > **These examples are generic.** They use the native `fetch` API (and plain `XMLHttpRequest` for the second
 > version). They do not depend on any JavaScript library or framework, so you can adapt them to React, Vue,
@@ -12,10 +12,8 @@ or by the **single-session policy**.
 ## Contents
 
 - [The problem in one minute](#the-problem-in-one-minute)
-- [Important: how the server detects an AJAX request](#important-how-the-server-detects-an-ajax-request)
-- [Mode 1 — redirect mode (default)](#mode-1--redirect-mode-default)
-- [Mode 2 — JSON mode](#mode-2--json-mode)
-- [Choosing a mode](#choosing-a-mode)
+- [How the server detects an AJAX request](#how-the-server-detects-an-ajax-request)
+- [What the frontend receives while 2FA is pending](#what-the-frontend-receives-while-2fa-is-pending)
 - [Forcing a full page load](#forcing-a-full-page-load)
 - [Session revoked responses](#session-revoked-responses)
 - [The 2FA code form with fetch](#the-2fa-code-form-with-fetch)
@@ -30,30 +28,30 @@ different: it is made by your JavaScript, in the middle of a page. If the server
 your code must decide what to do. The code-entry page must always be a **full page navigation**. It must never
 be injected into a part of the page (a SPA view, a modal, a fragment).
 
-Quick comparison of what the bundle does:
+Since v2 there is **one behaviour only** (the old `support_ajax_json_response` option, and its two "modes",
+no longer exist). While a second factor is pending, `TwoFactorAccessListener` /
+`TwoFactorFreshnessListener` throw an `AccessDeniedException`; the bundle's `AccessDeniedSubscriber` recognises
+that a `TwoFactorToken` is pending and answers according to the kind of request:
 
-| Situation | Normal navigation | AJAX request, `support_ajax_json_response: false` (default) | AJAX request, `support_ajax_json_response: true` |
-|---|---|---|---|
-| 2FA code required | `302` → `/admin/2fa/show` | `302` → `/admin/2fa/show` (followed by `fetch`, so you get the HTML of the 2FA page with status `200`) | `401` + JSON `{success:false, twoFactorRequired:true, redirect:"/admin/2fa/show"}` |
-| Session revoked | Redirect to conflict page or logout | JSON `401` `{error, message}` | JSON `401` `{error, message}` (same) |
-| Access denied (authenticated) | 403 HTML page | JSON `403` `{title, message}` | JSON `403` `{title, message}` |
-| Entity in use | Flash + redirect | JSON `409` `{title, message}` | JSON `409` `{title, message}` |
-
-The setting only changes the **2FA** row.
+| Situation | Normal navigation | AJAX / JSON request |
+|---|---|---|
+| 2FA pending (first login or mid-session re-challenge) | `302` → `/admin/2fa/show` | `401` + JSON `{success:false, twoFactorRequired:true, message, redirect:"/admin/2fa/show"}` |
+| Session revoked | Redirect to conflict page or logout | JSON `401` `{error, message}` |
+| Access denied (authenticated, no pending 2FA) | 403 HTML page | JSON `403` `{title, message}` |
+| Entity in use | Flash + redirect | JSON `409` `{title, message}` |
 
 ---
 
-## Important: how the server detects an AJAX request
+## How the server detects an AJAX request
 
-The bundle calls Symfony's `$request->isXmlHttpRequest()`. It is true **only** when the request has the header
+The bundle treats a request as AJAX/JSON when **either** of these is true:
 
-```
-X-Requested-With: XMLHttpRequest
-```
+- it carries the header `X-Requested-With: XMLHttpRequest` (`$request->isXmlHttpRequest()`), or
+- its preferred format is JSON (`Accept: application/json`, `$request->getPreferredFormat() === 'json'`).
 
-Plain `fetch()` does **not** send this header. jQuery and many HTTP libraries add it automatically; native
-`fetch` and `XMLHttpRequest` do not. **If you forget it, the bundle treats your request as a normal
-navigation**: you will get redirects even in JSON mode. Always add it:
+Native `fetch()` sends neither by default (jQuery and many HTTP libraries add the first one automatically).
+**If you send neither, the bundle treats the request as a normal navigation** and answers with a redirect.
+Always add at least one:
 
 ```js
 fetch('/api/orders', {
@@ -64,94 +62,9 @@ fetch('/api/orders', {
 
 ---
 
-## Mode 1 — redirect mode (default)
+## What the frontend receives while 2FA is pending
 
-```yaml
-wlindabla_user:
-    two_factor:
-        support_ajax_json_response: false
-```
-
-**What the server does.** For every blocked request, AJAX or not, it returns a standard `302` redirect to
-`wlindabla_user_two_factor_show` (default path `/admin/2fa/show`). The bundle deliberately treats AJAX like
-a normal request here ("it is up to the host frontend to detect `response.redirected` / `xhr.responseURL`
-and to force `window.location.href` itself", says the source comment).
-
-**What the browser does.** `fetch` follows the redirect automatically. Your `.then()` receives the final
-response: the HTML of the 2FA page, status `200`. The tell-tale signs are:
-
-- `response.redirected === true`
-- `response.url` ends with the 2FA path.
-
-**What your code must do.** Detect that and do a full page load.
-
-```js
-// ---- redirect mode, native fetch ----
-const TWO_FACTOR_PATH = '/admin/2fa/show'; // fixed path of the bundle's 2FA page (see docs/routes.md)
-
-async function apiFetch(url, options = {}) {
-  const response = await fetch(url, {
-    credentials: 'same-origin',
-    ...options,
-    headers: {
-      'X-Requested-With': 'XMLHttpRequest',
-      ...(options.headers || {}),
-    },
-  });
-
-  // The server redirected us and the final page is the 2FA page: leave the SPA / fragment.
-  if (response.redirected && new URL(response.url).pathname === TWO_FACTOR_PATH) {
-    window.location.assign(response.url);          // full page navigation
-    return new Promise(() => {});                   // stop the caller: the page is going away
-  }
-
-  return response;
-}
-
-// usage
-apiFetch('/admin/orders/42/approve', { method: 'POST' })
-  .then((response) => response.json())
-  .then((data) => console.log(data));
-```
-
-The same with `XMLHttpRequest` (the final URL is in `xhr.responseURL`):
-
-```js
-// ---- redirect mode, XMLHttpRequest ----
-function apiXhr(method, url, body, onSuccess) {
-  const xhr = new XMLHttpRequest();
-  xhr.open(method, url);
-  xhr.setRequestHeader('X-Requested-With', 'XMLHttpRequest');
-  xhr.onload = function () {
-    // XHR also follows redirects automatically.
-    if (xhr.responseURL && new URL(xhr.responseURL).pathname === '/admin/2fa/show') {
-      window.location.assign(xhr.responseURL);      // full page navigation
-      return;
-    }
-    onSuccess(xhr);
-  };
-  xhr.send(body || null);
-}
-```
-
-> **Tip.** Redirects that go to the *login page* (session lost, anonymous user) look the same: you can test
-> `response.redirected` against your login path too, and handle it the same way.
-
-> **Do not use `redirect: 'manual'`** for this. The result is an "opaque redirect" response: you cannot read the
-> target URL, so you cannot tell the 2FA page from anything else.
-
----
-
-## Mode 2 — JSON mode
-
-```yaml
-wlindabla_user:
-    two_factor:
-        support_ajax_json_response: true
-```
-
-**What the server does.** For a blocked request that has the `X-Requested-With: XMLHttpRequest` header, it
-returns:
+For a request that is detected as AJAX/JSON (see above):
 
 ```
 HTTP/1.1 401 Unauthorized
@@ -160,19 +73,21 @@ Content-Type: application/json
 {
   "success": false,
   "twoFactorRequired": true,
+  "message": "…translated text (two_factor.pending_required)…",
   "redirect": "/admin/2fa/show"
 }
 ```
 
-`redirect` is the URL generated from the route `wlindabla_user_two_factor_show` (an absolute **path**, such as
-`/admin/2fa/show`, including your route `prefix` if you use one). Requests **without** the header still get the
-normal `302` redirect.
+`redirect` is generated from the route `wlindabla_user_two_factor_show` (an absolute **path**, including your
+route `prefix` if you use one). Requests without AJAX/JSON markers get the normal `302` redirect to that same
+URL; `fetch` then follows it silently and you receive the HTML of the 2FA page with status `200`
+(`response.redirected === true`), which is why sending the header above is strongly recommended.
 
 **What your code must do.** Look at the status and the `twoFactorRequired` field, then load `redirect` as a full
 page.
 
 ```js
-// ---- JSON mode, native fetch ----
+// ---- native fetch ----
 async function apiFetch(url, options = {}) {
   const response = await fetch(url, {
     credentials: 'same-origin',
@@ -206,7 +121,7 @@ apiFetch('/admin/orders/42/approve', { method: 'POST' })
 With `XMLHttpRequest`:
 
 ```js
-// ---- JSON mode, XMLHttpRequest ----
+// ---- XMLHttpRequest ----
 function apiXhr(method, url, body, onSuccess) {
   const xhr = new XMLHttpRequest();
   xhr.open(method, url);
@@ -228,21 +143,11 @@ function apiXhr(method, url, body, onSuccess) {
 }
 ```
 
----
+The "target path" (the page to return to after validation) is saved only for **non-AJAX** requests.
 
-## Choosing a mode
-
-| | Redirect mode (`false`) | JSON mode (`true`) |
-|---|---|---|
-| Server behaviour | Same for every request | Different for AJAX and navigation |
-| Frontend check | `response.redirected` + final URL | Status `401` + `twoFactorRequired` field |
-| Needs the `X-Requested-With` header | No (but useful for other responses) | **Yes** |
-| Extra request to the 2FA page | Yes (the redirect is followed, the 2FA page is fetched but you throw it away) | No |
-| Easier to debug | Harder (a `200` that is really a redirect) | Easier (explicit `401` and a clear field) |
-| Best for | Mostly server-rendered pages with a little AJAX | SPAs and API-style frontends |
-
-Both modes are safe. In both modes the "target path" (the page to return to after validation) is saved only for
-**non-AJAX** requests.
+> **The same rule applies to a mid-session re-challenge.** After an inactivity timeout or the absolute cap,
+> `TwoFactorFreshnessListener` re-wraps the token and the very same `401` + `twoFactorRequired` answer is
+> returned to your next AJAX call, so one handler covers both cases.
 
 ---
 
@@ -265,7 +170,7 @@ URL. Those only change the view inside your app. Use `window.location.assign(url
 ## Session revoked responses
 
 When the single-session policy revokes a session (see [session control](session-control.md)), an AJAX request
-gets, **in both modes**:
+gets:
 
 ```
 HTTP/1.1 401 Unauthorized
@@ -285,7 +190,7 @@ if (response.status === 401) {
   const data = await response.clone().json().catch(() => null);
 
   if (data && data.twoFactorRequired === true) {
-    window.location.assign(data.redirect);          // 2FA (JSON mode)
+    window.location.assign(data.redirect);          // 2FA pending
     return new Promise(() => {});
   }
   if (data && REVOKED.includes(data.error)) {
@@ -302,7 +207,9 @@ if (response.status === 401) {
 
 You can use the default `two_factor_show` template, or build your own form and call the endpoints yourself.
 
-**Verify the code** — `POST /admin/2fa/verify`, form-encoded, CSRF token id `two_factor_verify`:
+**Verify the code** — form-encoded `POST /admin/2fa/verify` for the email code (CSRF token id
+`two_factor_verify`), or `POST /admin/2fa/totp/verify` for the authenticator app (CSRF token id
+`two_factor_totp_verify`). Same fields (`code`, `_csrf_token`), same answers:
 
 ```js
 async function verifyCode(code, csrfToken) {
@@ -354,7 +261,9 @@ is up to your template.
 
 | Where | Status | Body |
 |---|---|---|
+| Any protected request while 2FA is pending | `401` | `{"success": false, "twoFactorRequired": true, "message": "…", "redirect": "<2fa page>"}` |
 | 2FA verify, wrong or expired code | `422` | `{"success": false, "errorMessage": "…"}` |
+| 2FA TOTP verify, wrong or replayed code | `422` | `{"success": false, "errorMessage": "…"}` (too many attempts: `429`, `Retry-After`) |
 | 2FA verify, code locked | `423` | `{"success": false, "errorMessage": "…"}` |
 | 2FA verify/resend, session expired | `401` | `{"success": false, "message": "…", "redirect": "<login url>"}` |
 | 2FA verify, success | `200` | `{"success": true, "message": "…", "redirect": "<target url>"}` |

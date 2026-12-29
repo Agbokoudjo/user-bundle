@@ -18,16 +18,21 @@ namespace Wlindabla\UserBundle\UI\Http\EventSubscriber;
 
 use Psr\Container\ContainerInterface;
 use Psr\Log\LoggerInterface;
+use Symfony\Bundle\SecurityBundle\Security;
 use Symfony\Component\DependencyInjection\Attribute\Autowire;
 use Symfony\Component\EventDispatcher\EventSubscriberInterface;
+use Symfony\Component\Security\Core\Authentication\Token\Storage\TokenStorageInterface;
 use Symfony\Component\Security\Http\Event\InteractiveLoginEvent;
 use Symfony\Component\Security\Http\SecurityEvents;
 use Wlindabla\ShareServiceBundle\Messenger\QueueHandler\AsyncMethodDispatcherInterface;
 use Wlindabla\ShareServiceBundle\Security\Browser\DeviceFingerprintUserAgent;
 use Wlindabla\ShareServiceBundle\Security\Browser\UserAgentParserInterface;
 use Wlindabla\UserBundle\Domain\LoggerLoginUser\Application\Manager\LoggerLoginUserManagerInterface;
-use Wlindabla\UserBundle\Domain\TwoFactorAuth\Enum\TwoFactorAuthKey;
+use Wlindabla\UserBundle\Domain\TwoFactorAuth\Application\Service\TwoFactorProviderDeciderInterface;
+use Wlindabla\UserBundle\Domain\TwoFactorAuth\Model\TotpCodeForUserInterface;
 use Wlindabla\UserBundle\Domain\User\Model\BaseUserInterface;
+use Wlindabla\UserBundle\Domain\User\Model\TwoFactorCodeForUserInterface;
+use Wlindabla\UserBundle\Infrastructure\Security\Token\TwoFactorToken;
 
 /**
  * Subscriber for logging successful login attempts.
@@ -57,9 +62,15 @@ final class LoginSubscriber implements EventSubscriberInterface
     public function __construct(
         private readonly AsyncMethodDispatcherInterface $asyncMethodDispatcher,
         private readonly UserAgentParserInterface $userAgentParser,
+        private readonly TokenStorageInterface $tokenStorage,
+        private Security $security,
         #[Autowire(service: 'service_container')]
         private readonly ContainerInterface $container,
-        private readonly ?LoggerInterface $logger = null,
+        private TwoFactorProviderDeciderInterface $providerDecider,
+        private readonly bool $multiFactor,
+        /** @var list<string> */
+        private readonly array $twoFactorProviders,
+        private readonly ?LoggerInterface $logger = null, 
     ) {
     }
 
@@ -70,7 +81,7 @@ final class LoginSubscriber implements EventSubscriberInterface
                 ['onLastLoginUpdate', 0],
                 // Must run BEFORE onMarkPendingSession: if a second
                 // factor is required, the session must not yet be
-                // considered "pending final registration" (TwoFactorAuthListener
+                // considered "pending final registration" (TwoFactorAccessListener
                 // will block access to protected routes anyway while
                 // PENDING_2FA is set).
                 ['onRequireTwoFactor', 10],
@@ -81,7 +92,7 @@ final class LoginSubscriber implements EventSubscriberInterface
 
     /**
      * Correct password → triggers sending the MFA code (by email) and
-     * flags the current PHP session as "2FA pending". TwoFactorAuthListener
+     * flags the current PHP session as "2FA pending". TwoFactorAccessListener
      * then blocks access to protected routes until the code is validated.
      */
     public function onRequireTwoFactor(InteractiveLoginEvent $event): void
@@ -91,20 +102,41 @@ final class LoginSubscriber implements EventSubscriberInterface
             return;
         }
 
-        $user = $event->getAuthenticationToken()->getUser();
+        $authenticatedToken = $event->getAuthenticationToken();
+        $user = $authenticatedToken->getUser();
 
-        if (!$user instanceof BaseUserInterface) {
+        // Self-service opt-out: no challenge for a user who disabled 2FA
+        // from their own backoffice settings. Secure by default elsewhere
+        // (BaseUser::$twoFactorEnabled defaults to true).
+        if (!$user instanceof TwoFactorCodeForUserInterface || !$user->isTwoFactorEnabled()) {
+            return;
+        }
+        
+        $request = $event->getRequest();
+
+        $firewallConfig =$this->security->getFirewallConfig($request);
+        if (null === $firewallConfig) {
+            // Should not happen on a request that just went through INTERACTIVE_LOGIN,
+            // but fail closed rather than crash on a null firewall name.
+            $this->logger?->critical('Could not resolve the firewall name for a two-factor challenge.', [
+                'user' => $user->getUserIdentifier(),
+            ]);
             return;
         }
 
-        $request = $event->getRequest();
+        if (!$user instanceof TotpCodeForUserInterface) {
+            return;
+        }
 
-        // The flag is set BEFORE sending, deliberately: if the email
-        // fails but the code was already persisted (generateAndSend
-        // flushes to DB before attempting to send), TwoFactorAuthListener
-        // must still block access. Fail closed rather than let a login
-        // through without a second factor because of an SMTP incident.
-        $request->getSession()->set(TwoFactorAuthKey::PENDING_2FA->value, true);
+        $pendingProviders = $this->providerDecider->decide($user, $this->twoFactorProviders, $this->multiFactor);
+
+        $twoFactorToken = new TwoFactorToken(
+            authenticatedToken: $authenticatedToken,
+            firewallName: $firewallConfig->getName(),
+            pendingProviders: $pendingProviders, 
+        );
+
+        $this->tokenStorage->setToken($twoFactorToken);
 
         try {
             $this->asyncMethodDispatcher->dispatch(

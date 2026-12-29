@@ -26,13 +26,13 @@ use Wlindabla\UserBundle\Domain\User\Model\BaseUserInterface;
  *
  *   #[ORM\Entity]
  *   #[ORM\Table(name: 'permission_role')]
- *   class PermissionRole extends \Wlindabla\UserBundle\Infrastructure\Doctrine\PermissionRole {}
+ *   class BasePermissionRole extends \Wlindabla\UserBundle\Infrastructure\Doctrine\PermissionRole {}
  *
  * @author AGBOKOUDJO Franck <internationaleswebservices@gmail.com>
  * @package <https://github.com/Agbokoudjo/>
  */
 #[ORM\MappedSuperclass]
-abstract class PermissionRole extends AbstractPermissionRole
+abstract class BasePermissionRole extends AbstractPermissionRole
 {
     #[ORM\Id]
     #[ORM\GeneratedValue]

@@ -65,6 +65,14 @@ value rebuilds the router cache.
 | `wlindabla_user_two_factor_show` | `/admin/2fa/show` ⁴ | GET | two_factor | Page where the user types the code. |
 | `wlindabla_user_two_factor_verify` | `/admin/2fa/verify` ⁴ | POST | two_factor | Verifies the code. Form fields: `code`, `_csrf_token` (id `two_factor_verify`). |
 | `wlindabla_user_two_factor_resend` | `/admin/2fa/resend` ⁴ | POST | two_factor | Sends a new code. CSRF token (id `two_factor_resend`) in the `X-CSRF-Token` header. |
+| `wlindabla_user_two_factor_totp_verify` | `/admin/2fa/totp/verify` ⁴ | POST | two_factor + `totp.enabled` | Verifies an authenticator-app code. Fields: `code`, `_csrf_token` (id `two_factor_totp_verify`). Rate limited per user (`two_factor_totp_verify` limiter). Returns `404` if TOTP is not enabled. |
+| `wlindabla_user_two_factor_settings` | `/account/2fa/settings` | GET | two_factor | Self-service page: email-code toggle, TOTP, backup codes. **Not** reachable while a challenge is pending. |
+| `wlindabla_user_two_factor_enable` | `/account/2fa/enable` | POST | two_factor | Turns email 2FA on. CSRF id `two_factor_enable`. |
+| `wlindabla_user_two_factor_disable` | `/account/2fa/disable` | POST | two_factor | Turns email 2FA off. CSRF id `two_factor_disable` + current password. |
+| `wlindabla_user_two_factor_backup_codes_regenerate` | `/account/2fa/backup-codes/regenerate` | POST | two_factor + `classes.two_factor_backup_code` | Generates new backup codes (shown once). CSRF id `two_factor_backup_codes_regenerate` + current password. |
+| `wlindabla_user_two_factor_totp_enroll` | `/account/2fa/totp/enroll` | POST | two_factor + `totp.enabled` | Starts enrollment and renders the QR code (`no-store`). CSRF id `two_factor_totp_enroll`. |
+| `wlindabla_user_two_factor_totp_confirm` | `/account/2fa/totp/confirm` | POST | two_factor + `totp.enabled` | Confirms enrollment with the first code. CSRF id `two_factor_totp_confirm`. |
+| `wlindabla_user_two_factor_totp_disable` | `/account/2fa/totp/disable` | POST | two_factor + `totp.enabled` | Removes the authenticator app. CSRF id `two_factor_totp_disable` + current password. |
 | `wlindabla_user_email_change_confirm_old` | `/email-change/confirm-old/{token}/{id}` | GET | email_change | Confirm the change from the **old** address. |
 | `wlindabla_user_email_change_confirm_new` | `/email-change/confirm-new/{token}/{id}` | GET | email_change | Confirm the change from the **new** address. |
 | `wlindabla_user_email_change_not_me` | `/email-change/not-me/{token}/{id}` | GET | email_change | "This wasn't me" link sent to the old address. |
@@ -74,8 +82,9 @@ value rebuilds the router cache.
 like the other routes. If your own code or templates generate this route, update the name. The name is hard-coded in
 `UserAccountEmailVerificationSubscriber`, which already uses the new one.
 ³ Configurable with `wlindabla_user.password_reset.request_path|confirm_path`.
-⁴ **Not configurable.** The three 2FA paths and names are fixed in the controller attributes, and
-`TwoFactorAuthListener` generates the URL of `wlindabla_user_two_factor_show` by that name.
+⁴ **Not configurable.** The 2FA paths and names are fixed in the controller attributes, and
+`AccessDeniedSubscriber` generates the URL of `wlindabla_user_two_factor_show` by that name when it redirects a
+user whose second factor is pending.
 
 ---
 

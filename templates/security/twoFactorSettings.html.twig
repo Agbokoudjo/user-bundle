@@ -1,0 +1,176 @@
+{#
+ * This file is part of the project by AGBOKOUDJO Franck.
+ *
+ * (c) AGBOKOUDJO Franck <internationaleswebservices@gmail.com>
+ * Phone: +229 01 67 25 18 86
+ * LinkedIn: https://www.linkedin.com/in/internationales-web-apps-services-120520193/
+ * Github: https://github.com/Agbokoudjo/
+ * Company: INTERNATIONALES WEB APPS & SERVICES
+ *
+ * For more information, please feel free to contact the author.
+#}
+<!DOCTYPE html>
+<html lang="{{ app.request.locale|default('fr') }}">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>{% block title %}{{ 'two_factor.settings.page_title'|trans({}, 'WlindablaUserBundle') }}{% endblock %}</title>
+    {% block javascripts %} {% endblock %}
+    {% block stylesheets %}
+        <link href="https://fonts.googleapis.com/css2?family=Inter:wght@100..900&display=swap" rel="stylesheet">
+        <style type="text/css">
+            {% block styleInlineCss %}
+                :root {
+                    --primary: #0ec5b2;
+                    --background: #f4f6f9;
+                    --white: #ffffff;
+                    --gray: #6c757d;
+                    --border: #dee2e6;
+                    --danger: #dc3545;
+                    --font-family: 'Inter', sans-serif;
+                }
+                body {
+                    font-family: var(--font-family);
+                    background-color: var(--background);
+                    margin: 0;
+                    color: #343a40;
+                    padding: 40px 16px;
+                }
+                .tfs-page { max-width: 560px; margin: 0 auto; }
+                .tfs-card {
+                    background-color: var(--white);
+                    border-radius: 8px;
+                    box-shadow: 0 4px 12px rgba(0, 0, 0, 0.1);
+                    padding: 24px 28px;
+                    margin-bottom: 20px;
+                }
+                .tfs-card h2 { font-size: 1.05rem; margin: 0 0 6px; }
+                .tfs-card p.tfs-desc { font-size: 0.85rem; color: var(--gray); margin: 0 0 16px; }
+                .tfs-status { display: inline-block; padding: 2px 10px; border-radius: 12px; font-size: 0.75rem; font-weight: 600; margin-bottom: 12px; }
+                .tfs-status.on { background: #d4edda; color: #155724; }
+                .tfs-status.off { background: #f8d7da; color: #721c24; }
+                label { display: block; font-size: 0.85rem; font-weight: 600; margin: 12px 0 6px; }
+                input[type="password"] {
+                    width: 100%;
+                    padding: 10px 12px;
+                    border: 1px solid var(--border);
+                    border-radius: 6px;
+                    font-size: 1rem;
+                    box-sizing: border-box;
+                    font-family: var(--font-family);
+                    margin-bottom: 12px;
+                }
+                button {
+                    padding: 10px 18px;
+                    border: none;
+                    border-radius: 6px;
+                    font-size: 0.9rem;
+                    font-weight: 600;
+                    cursor: pointer;
+                    font-family: var(--font-family);
+                }
+                button.primary { background-color: var(--primary); color: #ffffff; }
+                button.danger { background-color: var(--danger); color: #ffffff; }
+                .alert-danger, .alert-success {
+                    padding: 10px; border-radius: 4px; margin-bottom: 16px; font-size: 0.85rem; text-align: left;
+                }
+                .alert-danger { background-color: #f8d7da; color: #721c24; }
+                .alert-success { background-color: #d4edda; color: #155724; }
+            {% endblock %}
+        </style>
+    {% endblock %}
+</head>
+<body class="{% block bodyClass %}{% endblock %}">
+    {% block tfs_wrapper %}
+        <div class="tfs-page {% block tfs_pageClass %}{% endblock %}">
+
+            {% block tfs_header %}
+                <h1>{{ 'two_factor.settings.title'|trans({}, 'WlindablaUserBundle') }}</h1>
+            {% endblock %}
+
+            {% block tfs_flashes %}
+                {% for label, messages in app.flashes %}
+                    {% for message in messages %}
+                        <div class="alert-{{ label }}">{{ message }}</div>
+                    {% endfor %}
+                {% endfor %}
+            {% endblock %}
+
+            {% block tfs_toggle_section %}
+                <div class="tfs-card">
+                    <h2>{{ 'two_factor.settings.toggle_title'|trans({}, 'WlindablaUserBundle') }}</h2>
+                    <span class="tfs-status {{ two_factor_enabled ? 'on' : 'off' }}">
+                        {{ (two_factor_enabled ? 'two_factor.settings.status_on' : 'two_factor.settings.status_off')|trans({}, 'WlindablaUserBundle') }}
+                    </span>
+                    <p class="tfs-desc">{{ 'two_factor.settings.toggle_desc'|trans({}, 'WlindablaUserBundle') }}</p>
+
+                    {% if two_factor_enabled %}
+                        {% block tfs_disable_form %}
+                            <form method="post" action="{{ path('wlindabla_user_two_factor_disable') }}">
+                                <input type="hidden" name="_csrf_token" value="{{ csrf_token('two_factor_disable') }}">
+                                <label for="disable_password">{{ 'two_factor.settings.password_label'|trans({}, 'WlindablaUserBundle') }}</label>
+                                <input type="password" id="disable_password" name="current_password" autocomplete="current-password" required>
+                                <button type="submit" class="danger">{{ 'two_factor.settings.disable_button'|trans({}, 'WlindablaUserBundle') }}</button>
+                            </form>
+                        {% endblock %}
+                    {% else %}
+                        {% block tfs_enable_form %}
+                            <form method="post" action="{{ path('wlindabla_user_two_factor_enable') }}">
+                                <input type="hidden" name="_csrf_token" value="{{ csrf_token('two_factor_enable') }}">
+                                <button type="submit" class="primary">{{ 'two_factor.settings.enable_button'|trans({}, 'WlindablaUserBundle') }}</button>
+                            </form>
+                        {% endblock %}
+                    {% endif %}
+                </div>
+            {% endblock %}
+
+            {% block tfs_totp_section %}
+                <div class="tfs-card">
+                    <h2>{{ 'two_factor.settings.totp_title'|trans({}, 'WlindablaUserBundle') }}</h2>
+                    <span class="tfs-status {{ totp_enrolled ? 'on' : 'off' }}">
+                        {{ (totp_enrolled ? 'two_factor.settings.status_on' : 'two_factor.settings.status_off')|trans({}, 'WlindablaUserBundle') }}
+                    </span>
+                    <p class="tfs-desc">{{ 'two_factor.settings.totp_desc'|trans({}, 'WlindablaUserBundle') }}</p>
+
+                    {% if totp_enrolled %}
+                        {% block tfs_totp_disable_form %}
+                            <form method="post" action="{{ path('wlindabla_user_two_factor_totp_disable') }}">
+                                <input type="hidden" name="_csrf_token" value="{{ csrf_token('two_factor_totp_disable') }}">
+                                <label for="totp_disable_password">{{ 'two_factor.settings.password_label'|trans({}, 'WlindablaUserBundle') }}</label>
+                                <input type="password" id="totp_disable_password" name="current_password" autocomplete="current-password" required>
+                                <button type="submit" class="danger">{{ 'two_factor.settings.totp_disable_button'|trans({}, 'WlindablaUserBundle') }}</button>
+                            </form>
+                        {% endblock %}
+                    {% else %}
+                        {% block tfs_totp_enroll_form %}
+                            <form method="post" action="{{ path('wlindabla_user_two_factor_totp_enroll') }}">
+                                <input type="hidden" name="_csrf_token" value="{{ csrf_token('two_factor_totp_enroll') }}">
+                                <button type="submit" class="primary">{{ 'two_factor.settings.totp_enroll_button'|trans({}, 'WlindablaUserBundle') }}</button>
+                            </form>
+                        {% endblock %}
+                    {% endif %}
+                </div>
+            {% endblock %}
+
+            {% block tfs_backup_codes_section %}
+                {% if backup_codes_remaining is not null %}
+                    <div class="tfs-card">
+                        <h2>{{ 'two_factor.settings.backup_codes_title'|trans({}, 'WlindablaUserBundle') }}</h2>
+                        <p class="tfs-desc">
+                            {{ 'two_factor.settings.backup_codes_remaining'|trans({'%count%': backup_codes_remaining}, 'WlindablaUserBundle') }}
+                        </p>
+                        <form method="post" action="{{ path('wlindabla_user_two_factor_backup_codes_regenerate') }}">
+                            <input type="hidden" name="_csrf_token" value="{{ csrf_token('two_factor_backup_codes_regenerate') }}">
+                            <label for="backup_codes_password">{{ 'two_factor.settings.password_label'|trans({}, 'WlindablaUserBundle') }}</label>
+                            <input type="password" id="backup_codes_password" name="current_password" autocomplete="current-password" required>
+                            <button type="submit" class="primary">{{ 'two_factor.settings.backup_codes_regenerate_button'|trans({}, 'WlindablaUserBundle') }}</button>
+                        </form>
+                    </div>
+                {% endif %}
+            {% endblock %}
+
+            {% block tfs_footer %}{% endblock %}
+        </div>
+    {% endblock %}
+</body>
+</html>

@@ -89,21 +89,21 @@ the service is declared twice and the core module is again required to provide t
 
 ## 2FA redirect loop
 
-**Files:** `src/WlindablaUserBundle.php`, `src/UI/Http/EventSubscriber/TwoFactorAuthListener.php`
+**Files:** `src/WlindablaUserBundle.php`, `src/UI/Http/EventSubscriber/TwoFactorAccessListener.php`
 
 ✅ **Fixed.** `loadExtension()` now merges your `two_factor.allowed_routes_while_pending` with a built-in list:
 `wlindabla_user_two_factor_show`, `wlindabla_user_two_factor_verify`, `wlindabla_user_two_factor_resend`,
-`wlindabla_user_password_reset_request`, `wlindabla_user_password_reset_confirm`, `routes.login` and
+`wlindabla_user_two_factor_totp_verify`, `wlindabla_user_password_reset_request`, `wlindabla_user_password_reset_confirm`, `routes.login` and
 `routes.logout`. You only list **your own extra routes**. The option itself still defaults to `[]`.
 
 
 ## Session registered before 2FA
 
-**Files:** `src/WlindablaUserBundle.php`, `TwoFactorAuthListener.php` (priority 7), `SessionControlListener.php` (priority 6)
+**Files:** `src/WlindablaUserBundle.php`, `TwoFactorAccessListener.php` (priority 7), `SessionControlListener.php` (priority 6)
 
 ✅ **Fixed.** `loadExtension()` now merges your `session_control.excluded_routes` with a built-in list:
 `wlindabla_user_two_factor_show`, `wlindabla_user_two_factor_verify`, `wlindabla_user_two_factor_resend`,
-`routes.login` and `routes.logout`. The 2FA pages are still allowed through the 2FA listener while a code is
+`wlindabla_user_two_factor_totp_verify`, `routes.login` and `routes.logout`. The 2FA pages are still allowed through the 2FA listener while a code is
 pending, but the session listener now skips them, so no `UserSession` is created (and no other device is revoked
 in `takeover` mode) before the code is validated. The registration happens on the first other request, with the
 final session id. You only list **your own** extra routes. (This is our reading of the code; please test it in
@@ -174,7 +174,7 @@ its own `services.yaml`, with the same key prefix as its session handler. See th
 ## Hard-coded 2FA routes and a wrong route name
 
 - 🟦 **Fixed paths.** The 2FA paths (`/admin/2fa/…`) and names are fixed in the controller attributes.
-  `TwoFactorAuthListener` uses the literal name `wlindabla_user_two_factor_show`. Only the login and logout
+  `AccessDeniedSubscriber` uses the literal name `wlindabla_user_two_factor_show`. Only the login and logout
   paths/names are configurable.
 - ✅ **Wrong route name fixed.** In `TwoFactorAuthController::resend()`, the redirect used when the CSRF check fails
   now uses `'wlindabla_user_two_factor_show'` instead of `'app_two_factor_show'`.

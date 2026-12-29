@@ -27,7 +27,7 @@ use Wlindabla\UserBundle\Domain\Permission\Model\PermissionRoleInterface;
  * @package <https://github.com/Agbokoudjo/>
  */
 #[ORM\MappedSuperclass]
-abstract class UserPermissionRole extends AbstractUserPermissionRole
+abstract class BaseUserPermissionRole extends AbstractUserPermissionRole
 {
     #[ORM\Id]
     #[ORM\GeneratedValue]

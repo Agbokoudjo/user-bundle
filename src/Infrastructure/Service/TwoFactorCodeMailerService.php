@@ -21,7 +21,7 @@ use Symfony\Contracts\Translation\TranslatorInterface;
 use Wlindabla\MailingBundle\Mailing\MailerManagerInterface;
 use Wlindabla\MailingBundle\Mailing\PriorityInterface;
 use Wlindabla\UserBundle\Domain\TwoFactorAuth\Model\TwoFactorCodeInterface;
-use Wlindabla\UserBundle\Domain\TwoFactorAuth\Service\TwoFactorCodeMailerServiceInterface;
+use Wlindabla\UserBundle\Domain\TwoFactorAuth\Application\Service\TwoFactorCodeMailerServiceInterface;
 use Wlindabla\UserBundle\Domain\User\Application\Manager\UserManagerInterface;
 use Wlindabla\UserBundle\Infrastructure\Templating\TemplateRegistryInterface;
 

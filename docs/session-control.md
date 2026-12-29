@@ -56,7 +56,7 @@ On every main request of the guarded firewall, `SessionControlListener` (priorit
 
 Why registration happens on the *next* request: the session id changes right after authentication, so the
 login subscriber only leaves the data in the session and this listener writes the row with the final id.
-The firewall must run first and `TwoFactorAuthListener` second
+The firewall must run first and `TwoFactorAccessListener` second
 ([listener order](security-integration.md#listener-order-and-why-it-matters)).
 
 Any exception inside the listener is caught and logged (`SessionControlListener error.`); the request then
@@ -73,7 +73,7 @@ continues. So a database problem does not lock everybody out.
 
 The `policy` value is validated: only `takeover` and `block` are accepted. Any other value (for example a typo like `blok`) stops the container build.
 
-**Routes skipped by the session check.** The bundle always skips `wlindabla_user_two_factor_show`, `wlindabla_user_two_factor_verify`, `wlindabla_user_two_factor_resend`, and your login and logout routes, and merges them with your own `excluded_routes`. So no session is registered while a 2FA code is pending: the registration happens on the first request after the code is validated, with the final session id.
+**Routes skipped by the session check.** The bundle always skips `wlindabla_user_two_factor_show`, `wlindabla_user_two_factor_verify`, `wlindabla_user_two_factor_resend`, `wlindabla_user_two_factor_totp_verify`, and your login and logout routes, and merges them with your own `excluded_routes`. So no session is registered while a second factor is pending: the registration happens on the first request after the challenge is cleared, with the final session id.
 
 ---
 
@@ -99,7 +99,7 @@ When `SessionControlListener` finds a **revoked** session:
 
 | Request type | Response |
 |---|---|
-| **AJAX** (`X-Requested-With: XMLHttpRequest`) | JSON `401`: `{"error": "<reason value>", "message": "<translated message>"}`. This does **not** depend on `support_ajax_json_response`. |
+| **AJAX** (`X-Requested-With: XMLHttpRequest`) | JSON `401`: `{"error": "<reason value>", "message": "<translated message>"}`. This format is independent of the 2FA JSON answer (see [frontend and AJAX](frontend-ajax.md)). |
 | Normal navigation, reason `conflict` | Redirect to `wlindabla_user_session_conflict` (path `/session-conflict/{userId}`, id encrypted). |
 | Normal navigation, any other reason | The PHP session is invalidated, a `warning` flash message is added and the user is logged out through the firewall. |
 
